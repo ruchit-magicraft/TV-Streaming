@@ -13,6 +13,10 @@ class CursorView(context: Context) : View(context) {
         private set
     var cursorY = 0f
         private set
+    var dragging = false
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
 
     private val density = resources.displayMetrics.density
     private val size = 22f * density
@@ -22,6 +26,9 @@ class CursorView(context: Context) : View(context) {
         color = 0xFF000000.toInt(); style = Paint.Style.STROKE; strokeWidth = 2f * density
     }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55000000; style = Paint.Style.FILL }
+    private val dragRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFE50914.toInt(); style = Paint.Style.STROKE; strokeWidth = 2.5f * density
+    }
     private val arrow = Path()
 
     init {
@@ -79,5 +86,6 @@ class CursorView(context: Context) : View(context) {
         canvas.restore()
         canvas.drawPath(arrow, fill)
         canvas.drawPath(arrow, stroke)
+        if (dragging) canvas.drawCircle(x, y, 7f * density, dragRing)
     }
 }

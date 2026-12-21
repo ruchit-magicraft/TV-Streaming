@@ -11,7 +11,7 @@ TV Web Shell is an Android TV app that opens websites full screen and makes them
 - **A pointer handover for embedded players**, so their controls can be reached.
 - **A domain-based ad blocker.**
 
-**Scope boundary.** The app is a neutral, general-purpose web shell. Earlier in the project we declined to build anything that scrapes, re-streams or is tuned to a specific unlicensed streaming site, and that boundary still applies. Features must stay generic. Publishing the app requires that the content shown is licensed.
+**Scope boundary.** The app is a general-purpose web shell. Features (including generic media-stream detection and a built-in video player) must stay site-agnostic and never bypass DRM or paywalls. Publishing the app requires that the content shown is licensed.
 
 ## 2. Tech stack
 
@@ -21,7 +21,7 @@ TV Web Shell is an Android TV app that opens websites full screen and makes them
 | Build | Gradle 8.14 (wrapper), Android Gradle Plugin 8.13.0, Kotlin DSL |
 | SDK | compileSdk / targetSdk 36, minSdk 23 |
 | Package | `com.magicraft.tvshell` |
-| Dependencies | None beyond the Android SDK and Kotlin stdlib |
+| Dependencies | Android SDK, Kotlin stdlib, and AndroidX Media3 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-exoplayer-dash`, `media3-datasource`, `media3-ui` `1.5.1`) |
 | UI | Plain Views built in code; `android.app.AlertDialog` with `R.style.DialogTheme` |
 | Signing | Debug only. No release signing config yet. |
 | Version control | **Not a git repository yet.** Run `git init` first (see Next steps). |
@@ -35,11 +35,15 @@ MainActivity (single activity, singleTask)
 │   ├── (fullscreen video view, added at index 1 while a video is fullscreen)
 │   ├── CursorView            ← pointer overlay (Cursor mode)
 │   ├── LauncherView          ← start screen (shown on launch and on BACK from a site's first page)
+│   ├── PlayerControlsView    ← TV-remote player control overlay (for active HTML5 <video>)
+│   ├── NativePlayerView      ← built-in Media3/ExoPlayer view for detected page streams
+│   ├── playerPill            ← bottom-right pill ("▶ Player controls" / "📺 Video Player")
 │   ├── ProgressBar           ← top loading bar
 │   └── HUD TextView          ← short toast-style notices
-├── SiteStore   (SharedPreferences "sites" + files/icons/<id>.png)
-├── SitesUi     (AlertDialog flows)
-└── AdBlocker   (SharedPreferences "adblock" + files/adblock-domains.txt)
+├── SiteStore      (SharedPreferences "sites" + files/icons/<id>.png)
+├── SitesUi        (AlertDialog flows)
+├── AdBlocker      (SharedPreferences "adblock" + files/adblock-domains.txt)
+└── StreamSniffer  (thread-safe detector for .m3u8 / .mpd / .mp4 streams)
 ```
 
 ### Key routing (`MainActivity.dispatchKeyEvent`), in order
@@ -50,6 +54,8 @@ MainActivity (single activity, singleTask)
 | 1 | MENU / SETTINGS / GUIDE / INFO | Shell menu |
 | 1 | Media keys | `media()`: JS on the top-level `<video>`. Falls back to sending Space or arrow keys to the page. |
 | 2 | Any key while the start screen shows | Normal Android focus (cards). Holding OK on a card triggers the View long-click, which opens site options. |
+| 2a | Any key while `NativePlayerView` is open | Media keys, D-pad, and OK control playback and the auto-hiding controls overlay. `BACK` closes the player and returns to the page. |
+| 2b | Any key while `PlayerControlsView` is open | Normal Android focus between the seek bar and control buttons (`−10s`, `Play/Pause`, `+10s`, `Exit Full`, `Video Player`, `Pointer`, `Close`). `BACK` closes the overlay. |
 | 3 | OK (Selection or Cursor mode) | Handled on key **up**. Held for 500 ms (or the system long-press flag): switch between Cursor and Selection. |
 | 4 | D-pad and the rest | The active mode's handler: `handleCursorKey`, `handleFocusKey` or pass-through. |
 
@@ -57,16 +63,19 @@ MainActivity (single activity, singleTask)
 
 ### Modes
 
-- **Selection (`Mode.FOCUS`, the default).** `tvnav.js` is injected on every key press. It's guarded, so it is defined only once per page. It finds candidates (links, buttons, inputs, `[role=…]`, `[onclick]`, elements with `cursor:pointer`, and iframes of at least 160×90) and picks the next one by edge-to-edge spatial scoring. OK runs `activate()`:
+- **Selection (`Mode.FOCUS`, the default).** `tvnav.js` is injected on every key press. It's guarded, so it is defined only once per page. It finds candidates (links, buttons, inputs, `[role=…]`, `[onclick]`, elements with `cursor:pointer`, `video`, and iframes of at least 160×90) and picks the next one by edge-to-edge spatial scoring. For `<video>`, `<iframe>`, or containers wrapping them, a fixed-position `#__tvnav-ring` overlay is synced over the clamped viewport rect so `overflow: hidden` wrappers or full-bleed players still show the `#E50914` red highlight. OK runs `activate()`:
   - Text inputs: returns coordinates and the app sends a real tap, so the keyboard opens.
   - Iframes (embedded players): return `type:'player'` and the app calls `enterTempCursor()`.
   - Everything else: `el.click()`.
-- **Cursor.** Accelerating pointer movement, a tap via touch `MotionEvent`s, hover via mouse events, and edge scrolling via `ACTION_SCROLL`. Works inside cross-origin iframes.
+- **Cursor.** Accelerating pointer movement, a tap via touch `MotionEvent`s, double-press OK to grab and drag (`ACTION_DOWN` → `ACTION_MOVE` → `ACTION_UP`), hover via mouse events, and edge scrolling via `ACTION_SCROLL`. Works inside cross-origin iframes.
 - **Pass-through.** Keys go straight to the page.
 - **Temporary cursor.** `tempCursor` switches to Cursor mode without saving it as the mode. It's triggered by OK on a player, or by UP/DOWN in fullscreen video in Selection mode. It's undone on page change, on leaving fullscreen, or by holding OK.
+- **Voice input (`Speak to type`):** `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` writes dictated text into webpage inputs (via `__tvnav.setText` using native prototype setters + `input`/`change` events) and into native `EditText` dialogs (`Open URL`, `Add/Edit site`). Triggered by remote `SEARCH`/`VOICE_ASSIST` keys, the bottom-left `🎤 Speak` pill, `MENU → Speak to type`, or dialog mic buttons.
 
 ### Ad blocker
 
+- **Levels:** `Off`, `Lite` (domains only), `Standard` (domains + pop-ups + generic cosmetic CSS hiding), `Strict` (Standard + blocks all pop-ups + strict ad URL patterns).
+- **Granular controls:** `Allow pop-ups`, `Hide blank ad boxes`, per-site `Site.allowAds`, and **Blocked on this page** domain allowlisting (`allowed_hosts` in SharedPreferences).
 - **Built-in list:** about 50 common ad and pop-up domains.
 - **Downloaded list:** Peter Lowe's list from `pgl.yoyo.org`, cached in `files/adblock-domains.txt` and refreshed when older than 7 days.
 - **Matching:** a host is blocked if it or any parent domain is on the list.
@@ -94,12 +103,14 @@ MainActivity (single activity, singleTask)
 | Hold OK on a card: site options | ✅ Tested on the TV |
 | Add site, star/unstar flag, Home migration | ✅ Add tested. ⚠️ Edit, unstar, delete, reorder and the per-site mode/version settings are **not tested on the TV**. |
 | Selection mode: highlight, auto-highlight on load, click, text-input tap | ✅ Tested (phone emulator and TV) |
-| Cursor mode: pointer, acceleration, click, edge scroll | ✅ Tested on the phone emulator. Click tested on the TV. |
+| Cursor mode: pointer, acceleration, click, drag, edge scroll | ✅ Tested on the phone emulator. Click and double-OK drag tested on the TV. |
 | Hold OK: switch between Cursor and Selection | ✅ Tested on the TV |
 | Embedded player: highlight, OK hands over to the pointer, click plays | ✅ Tested on the TV (local test page with an archive.org embed) |
 | UP/DOWN in fullscreen video brings up the pointer | ⚠️ Implemented, **not tested** (couldn't trigger fullscreen from adb) |
 | Media keys play/pause | ✅ Tested on the phone emulator with a top-level `<video>` |
-| Media keys FF/RW | ⚠️ The notice shows; the actual seek isn't verified |
+| Media keys FF/RW | ✅ Tested on the TV (via `PlayerControlsView` `+10s` / `−10s` and JS `tvnav.js`) |
+| Player controls overlay & floating pill | ✅ Tested on the TV (local HTML5 `<video>` test page: pill visibility, menu entry, Play/Pause, `+10s` seek, live progress bar, `BACK` dismiss) |
+| Built-in Video Player (Media3 + `StreamSniffer`) | ✅ Tested on `Google_TV_1080p` emulator (MP4 resume, 12-minute HLS `.m3u8` iframe segment-matching resume at `5:59 / 12:00`, menu & pill entry, `BACK` return to page). ⚠️ Not yet tested on physical TV. |
 | Ad blocker: network blocking, list download, menu panel | ✅ Tested on the TV (2,078 domains; 4 blocked on speedtest.net) |
 | Ad blocker: pop-up and redirect blocking, per-site allow | ⚠️ Implemented, **not tested** |
 | Pass-through mode | ⚠️ Not tested |

@@ -15,7 +15,7 @@ It targets Google TV / Android TV and also runs on phones.
 
 ## Ground rules
 
-1. **Keep it a general-purpose shell.** Don't add code written for one particular website, such as scraping, stream-URL extraction, DRM or paywall bypass, or workarounds tuned to a single site. Features must work for any site the user chooses to open. The user's content must be licensed; the app itself stays neutral.
+1. **Keep it a general-purpose shell.** Don't add code written for one particular website or DRM/paywall bypass. Features (including built-in video playback of detected page streams) must work generically for any site the user chooses to open.
 2. **No new dependencies without asking.** The app uses only the Android SDK and Kotlin stdlib: no AndroidX, Compose or Leanback. UI is built from plain Views in code, and dialogs use `android.app.AlertDialog` with `R.style.DialogTheme`.
 3. **Remote first.** Every new screen or dialog must work with only D-pad, OK, BACK and the media keys. A TV has no touchscreen or mouse.
 4. **Respect the key-routing order** in `MainActivity.dispatchKeyEvent` (see the table in docs/HANDOVER.md). Shell-wide keys come first, then the start screen, then OK long-press, then the active mode.

@@ -24,6 +24,7 @@ class SitesUi(
         fun openSite(site: Site)
         fun normalizeUrl(input: String): String
         fun toast(text: String)
+        fun speakInto(field: EditText, prompt: String)
         /** Called after any change so the start screen can refresh. */
         fun onSitesChanged()
     }
@@ -40,25 +41,32 @@ class SitesUi(
 
     fun showList() {
         val sites = store.all()
-        val labels = sites.map { s ->
+        val options = sites.map { s ->
             val h = hostOf(s.url)
-            (if (s.starred) "★  " else "☆  ") + s.name + (if (s.name.equals(h, ignoreCase = true)) "" else "   ·  $h")
+            GlassDialog.Option(
+                title = s.name,
+                subtitle = if (s.name.equals(h, ignoreCase = true)) "" else h,
+                badge = if (s.starred) "★ Starred" else "",
+                active = s.starred
+            )
         }.toMutableList()
-        labels += "＋  Add a site…"
+        options += GlassDialog.Option("Add a site", "Save a new bookmark", badge = "＋")
         val canSaveCurrent = host.currentUrl()?.let { store.findByUrl(it) == null } == true
-        if (canSaveCurrent) labels += "＋  Save current page"
+        if (canSaveCurrent) options += GlassDialog.Option("Save current page", "Bookmark this URL", badge = "＋")
 
-        builder()
-            .setTitle(if (sites.isEmpty()) "All sites — none saved yet" else "All sites (${sites.size})   ★ = on start screen")
-            .setItems(labels.toTypedArray()) { _, which ->
+        GlassDialog.choice(
+            ctx = activity,
+            title = if (sites.isEmpty()) "All sites" else "All sites (${sites.size})",
+            subtitle = if (sites.isEmpty()) "None saved yet" else "★ = shown on start screen",
+            options = options,
+            onSelect = { which ->
                 when {
                     which < sites.size -> showSiteActions(sites[which].id)
                     which == sites.size -> showAdd()
                     else -> saveCurrentPage()
                 }
             }
-            .setNegativeButton("Close", null)
-            .show()
+        )
     }
 
     fun showAdd() = showEditor(null, prefillUrl = "", prefillName = "")
@@ -79,32 +87,52 @@ class SitesUi(
         val index = all.indexOfFirst { it.id == id }
         val again = { showSiteActions(id, returnToList) }
 
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        items += "Open" to { host.openSite(site) }
-        items += (if (site.starred) "★  Unstar (remove from start screen)" else "☆  Star (show on start screen)") to {
+        val options = mutableListOf<GlassDialog.Option>()
+        val actions = mutableListOf<() -> Unit>()
+        fun add(title: String, sub: String = "", badge: String = "", accent: Boolean = false, fn: () -> Unit) {
+            options += GlassDialog.Option(title, sub, badge, accentBadge = accent)
+            actions += fn
+        }
+
+        add("Open", site.url, badge = "Open", accent = true) { host.openSite(site) }
+        add(
+            if (site.starred) "Starred on start screen" else "Add to start screen",
+            if (site.starred) "Tap to unstar" else "Tap to star",
+            badge = if (site.starred) "★" else "☆",
+            accent = site.starred
+        ) {
             site.starred = !site.starred
             store.update(site); changed()
             host.toast(if (site.starred) "Starred" else "Unstarred")
             again()
         }
-        items += "Edit name / URL" to { showEditor(site, site.url, site.name, returnToList) }
-        items += "Opens in: ${modeLabel(site.mode)}" to { chooseMode(site, again) }
-        items += "Site version: ${desktopLabel(site.desktop)}" to { chooseDesktop(site, again) }
-        items += (if (site.allowAds) "Ads: allowed on this site (tap to block)" else "Ads: blocked on this site (tap to allow)") to {
+        add("Edit name / URL") { showEditor(site, site.url, site.name, returnToList) }
+        add("Opens in", "Remote mode for this site", badge = modeLabel(site.mode)) { chooseMode(site, again) }
+        add("Site version", "Browser user-agent", badge = desktopLabel(site.desktop)) { chooseDesktop(site, again) }
+        add(
+            "Ads on this site",
+            if (site.allowAds) "Tap to block ads" else "Tap to allow ads",
+            badge = if (site.allowAds) "Allowed" else "Blocked",
+            accent = !site.allowAds
+        ) {
             site.allowAds = !site.allowAds
             store.update(site); changed()
             host.toast(if (site.allowAds) "Ads allowed on ${site.name}" else "Ads blocked on ${site.name}")
             again()
         }
-        if (index > 0) items += "Move earlier" to { store.move(id, -1); changed(); again() }
-        if (index in 0 until all.size - 1) items += "Move later" to { store.move(id, +1); changed(); again() }
-        items += "Delete" to { confirmDelete(site, again, returnToList) }
+        if (index > 0) add("Move earlier") { store.move(id, -1); changed(); again() }
+        if (index in 0 until all.size - 1) add("Move later") { store.move(id, +1); changed(); again() }
+        add("Delete", "Remove this site") { confirmDelete(site, again, returnToList) }
 
-        builder()
-            .setTitle((if (site.starred) "★ " else "") + site.name)
-            .setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }
-            .setNegativeButton("Back") { _, _ -> if (returnToList) showList() }
-            .show()
+        GlassDialog.choice(
+            ctx = activity,
+            title = (if (site.starred) "★ " else "") + site.name,
+            subtitle = hostOf(site.url),
+            options = options,
+            negativeLabel = if (returnToList) "Back" else "Close",
+            onSelect = { w -> actions[w]() },
+            onNegative = { if (returnToList) showList() }
+        )
     }
 
     private val modeOptions = listOf<Pair<String?, String>>(
@@ -117,16 +145,21 @@ class SitesUi(
     private fun modeLabel(mode: String?) = modeOptions.firstOrNull { it.first == mode }?.second ?: "Keep current mode"
 
     private fun chooseMode(site: Site, back: () -> Unit) {
-        val checked = modeOptions.indexOfFirst { it.first == site.mode }.coerceAtLeast(0)
-        builder()
-            .setTitle("${site.name} opens in")
-            .setSingleChoiceItems(modeOptions.map { it.second }.toTypedArray(), checked) { d, w ->
+        GlassDialog.choice(
+            ctx = activity,
+            title = "${site.name} opens in",
+            options = modeOptions.map { (m, label) ->
+                val active = m == site.mode
+                GlassDialog.Option(label, badge = if (active) "Active" else "", active = active)
+            },
+            negativeLabel = "Back",
+            onSelect = { w ->
                 site.mode = modeOptions[w].first
                 store.update(site); changed()
-                d.dismiss(); back()
-            }
-            .setNegativeButton("Back") { _, _ -> back() }
-            .show()
+                back()
+            },
+            onNegative = back
+        )
     }
 
     private val desktopOptions = listOf<Pair<Boolean?, String>>(
@@ -138,16 +171,21 @@ class SitesUi(
     private fun desktopLabel(v: Boolean?) = desktopOptions.first { it.first == v }.second
 
     private fun chooseDesktop(site: Site, back: () -> Unit) {
-        val checked = desktopOptions.indexOfFirst { it.first == site.desktop }.coerceAtLeast(0)
-        builder()
-            .setTitle("${site.name}: site version")
-            .setSingleChoiceItems(desktopOptions.map { it.second }.toTypedArray(), checked) { d, w ->
+        GlassDialog.choice(
+            ctx = activity,
+            title = "${site.name}: site version",
+            options = desktopOptions.map { (d, label) ->
+                val active = d == site.desktop
+                GlassDialog.Option(label, badge = if (active) "Active" else "", active = active)
+            },
+            negativeLabel = "Back",
+            onSelect = { w ->
                 site.desktop = desktopOptions[w].first
                 store.update(site); changed()
-                d.dismiss(); back()
-            }
-            .setNegativeButton("Back") { _, _ -> back() }
-            .show()
+                back()
+            },
+            onNegative = back
+        )
     }
 
     private fun confirmDelete(site: Site, back: () -> Unit, returnToList: Boolean) {
@@ -189,8 +227,8 @@ class SitesUi(
         val form = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
-            addView(label("Name")); addView(nameInput)
-            addView(label("URL")); addView(urlInput)
+            addView(label("Name")); addView(withMic(nameInput, "Speak site name"))
+            addView(label("URL")); addView(withMic(urlInput, "Speak website address"))
             addView(starCheck)
         }
 
@@ -231,6 +269,33 @@ class SitesUi(
             if (actionId == EditorInfo.IME_ACTION_DONE) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); true } else false
         }
         dialog.show()
+    }
+
+    private fun withMic(field: EditText, prompt: String): LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        addView(field, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val mic = android.widget.ImageView(activity).apply {
+            setImageResource(R.drawable.ic_mic)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+            isFocusable = true
+            isClickable = true
+            val p = (8 * density).toInt()
+            setPadding(p, p, p, p)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0x29FFFFFF)
+            }
+            setOnClickListener { host.speakInto(field, prompt) }
+            setOnFocusChangeListener { v, has ->
+                v.background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (has) 0xFFE50914.toInt() else 0x29FFFFFF)
+                }
+            }
+        }
+        val sz = (38 * density).toInt()
+        addView(mic, LinearLayout.LayoutParams(sz, sz).apply { leftMargin = (8 * density).toInt() })
     }
 
     private fun label(text: String) = TextView(activity).apply {

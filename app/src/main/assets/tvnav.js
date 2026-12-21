@@ -16,6 +16,51 @@
   (document.head || document.documentElement).appendChild(style);
 
   var current = null;
+  var ring = null;
+
+  function getRing() {
+    if (ring && document.contains(ring)) return ring;
+    ring = document.createElement('div');
+    ring.id = '__tvnav-ring';
+    ring.style.cssText =
+      'position:fixed;pointer-events:none;z-index:2147483647;box-sizing:border-box;' +
+      'border:4px solid #E50914;box-shadow:0 0 0 8px rgba(229,9,20,.35);' +
+      'border-radius:4px;display:none;';
+    (document.documentElement || document.body).appendChild(ring);
+    return ring;
+  }
+
+  function isPlayerElement(el) {
+    if (!el) return false;
+    if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return true;
+    return !!(el.querySelector && el.querySelector('video,iframe'));
+  }
+
+  // Fixed overlay ring so players inside overflow:hidden wrappers or at viewport edges still show the red highlight.
+  function syncRing() {
+    if (!current || !document.contains(current) || !isPlayerElement(current)) {
+      if (ring) ring.style.display = 'none';
+      return;
+    }
+    var r = current.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) {
+      if (ring) ring.style.display = 'none';
+      return;
+    }
+    var left = Math.max(0, r.left);
+    var top = Math.max(0, r.top);
+    var right = Math.min(innerWidth, r.right);
+    var bottom = Math.min(innerHeight, r.bottom);
+    var el = getRing();
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    el.style.width = Math.max(0, right - left) + 'px';
+    el.style.height = Math.max(0, bottom - top) + 'px';
+    el.style.display = 'block';
+  }
+
+  window.addEventListener('scroll', syncRing, { passive: true, capture: true });
+  window.addEventListener('resize', syncRing, { passive: true });
 
   function visible(el) {
     var r = el.getBoundingClientRect();
@@ -64,10 +109,11 @@
     // Blurring an iframe makes some pages jump to the top, so leave player focus alone.
     if (current && !el && current.tagName !== 'IFRAME') { try { current.blur(); } catch (e) {} }
     current = el;
-    if (!el) return;
+    if (!el) { syncRing(); return; }
     el.classList.add('__tvnav-focus');
     try { el.focus({ preventScroll: true }); } catch (e) {}
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+    syncRing();
   }
 
   function inViewport(r) {
@@ -152,15 +198,41 @@
     return JSON.stringify({ type: 'done' });
   }
 
-  // Controls the most relevant <video> in this document. Returns true if one was found.
-  function media(action) {
-    var vids = Array.prototype.slice.call(document.querySelectorAll('video'));
-    if (!vids.length) return false;
-    var v = vids.filter(function (x) { return !x.paused; })[0] ||
+  function collectVideos(doc, depth, out) {
+    if (!doc || depth > 3) return;
+    try {
+      var vids = doc.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) out.push(vids[i]);
+      var all = doc.querySelectorAll('*');
+      for (var j = 0; j < all.length && j < 1500; j++) {
+        if (all[j].shadowRoot) collectVideos(all[j].shadowRoot, depth + 1, out);
+      }
+      if (doc.querySelectorAll) {
+        var frames = doc.querySelectorAll('iframe');
+        for (var k = 0; k < frames.length; k++) {
+          try {
+            if (frames[k].contentDocument) collectVideos(frames[k].contentDocument, depth + 1, out);
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+  }
+
+  function bestVideo() {
+    var vids = [];
+    collectVideos(document, 0, vids);
+    if (!vids.length) return null;
+    return vids.filter(function (x) { return !x.paused && !x.ended; })[0] ||
       vids.sort(function (a, b) {
         var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
         return rb.width * rb.height - ra.width * ra.height;
       })[0];
+  }
+
+  // Controls the most relevant <video> in this document. Returns true if one was found.
+  function media(action) {
+    var v = bestVideo();
+    if (!v) return false;
     switch (action) {
       case 'toggle': v.paused ? v.play() : v.pause(); break;
       case 'play': v.play(); break;
@@ -169,6 +241,119 @@
       case 'rw': v.currentTime = Math.max(0, v.currentTime - 10); break;
     }
     return true;
+  }
+
+  function pauseAll() {
+    var vids = [];
+    collectVideos(document, 0, vids);
+    for (var i = 0; i < vids.length; i++) {
+      try { vids[i].pause(); } catch (e) {}
+    }
+    try {
+      var auds = document.querySelectorAll('audio');
+      for (var j = 0; j < auds.length; j++) auds[j].pause();
+    } catch (e) {}
+    return true;
+  }
+
+  function mediaTitle() {
+    try {
+      var ms = navigator.mediaSession && navigator.mediaSession.metadata;
+      if (ms && ms.title) {
+        var sub = [ms.artist, ms.album].filter(Boolean).join(' · ');
+        return { title: ms.title, subtitle: sub };
+      }
+    } catch (e) {}
+
+    var hs = document.querySelectorAll('h1, h2');
+    for (var i = 0; i < hs.length; i++) {
+      var h = hs[i];
+      var r = h.getBoundingClientRect();
+      if (r.width < 20 || r.height < 10 || r.top < 0 || r.top > innerHeight * 0.6) continue;
+      var t = (h.innerText || '').trim();
+      if (!t || t.length > 100) continue;
+      var sub = '';
+      var next = h.nextElementSibling;
+      if (next) {
+        var nt = (next.innerText || '').trim();
+        if (nt && nt.length <= 120 && nt !== t) sub = nt.replace(/\s*\n\s*/g, ' · ');
+      }
+      return { title: t, subtitle: sub };
+    }
+
+    var dt = (document.title || '').trim();
+    if (dt) {
+      dt = dt.split(/\s+[|\-–—]\s+/)[0].trim();
+      return { title: dt, subtitle: '' };
+    }
+    return { title: '', subtitle: '' };
+  }
+
+  function isTextEl(el) {
+    if (!el) return false;
+    var tag = el.tagName;
+    return (tag === 'INPUT' && !/^(button|submit|reset|checkbox|radio|image|range|color|file)$/i.test(el.type)) ||
+      tag === 'TEXTAREA' || !!el.isContentEditable;
+  }
+
+  function setText(text) {
+    var el = isTextEl(document.activeElement) ? document.activeElement : (isTextEl(current) ? current : null);
+    if (!el) return false;
+    try { el.focus(); } catch (e) {}
+    if (el.isContentEditable) {
+      el.textContent = text;
+    } else {
+      var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(el, text);
+      else el.value = text;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  function videoState() {
+    var mt = mediaTitle();
+    var inputFocused = isTextEl(document.activeElement);
+    var v = bestVideo();
+    if (!v) return JSON.stringify({ hasVideo: false, title: mt.title, subtitle: mt.subtitle, inputFocused: inputFocused });
+    var d = isFinite(v.duration) ? v.duration : 0;
+    var t = isFinite(v.currentTime) ? v.currentTime : 0;
+    return JSON.stringify({
+      hasVideo: true,
+      playing: !v.paused && !v.ended && v.readyState > 0,
+      paused: v.paused,
+      currentTime: t,
+      duration: d,
+      fullscreen: !!document.fullscreenElement,
+      src: v.currentSrc || '',
+      title: mt.title,
+      subtitle: mt.subtitle,
+      inputFocused: inputFocused
+    });
+  }
+
+  function seekTo(sec) {
+    var v = bestVideo();
+    if (!v) return false;
+    var d = isFinite(v.duration) ? v.duration : Infinity;
+    v.currentTime = Math.max(0, Math.min(d, sec));
+    return true;
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen();
+      return true;
+    }
+    var v = bestVideo();
+    if (!v) return false;
+    if (v.requestFullscreen) {
+      Promise.resolve(v.requestFullscreen()).catch(function () {});
+      return true;
+    }
+    return false;
   }
 
   function clear() { setFocus(null); }
@@ -184,11 +369,16 @@
         current = els[i];
         current.classList.add('__tvnav-focus');
         try { current.focus({ preventScroll: true }); } catch (e) {}
+        syncRing();
         return 'focus';
       }
     }
     return 'none';
   }
 
-  window.__tvnav = { move: move, activate: activate, media: media, clear: clear, init: init };
+  window.__tvnav = {
+    move: move, activate: activate, setText: setText, media: media, pauseAll: pauseAll,
+    videoState: videoState, seekTo: seekTo, toggleFullscreen: toggleFullscreen,
+    clear: clear, init: init
+  };
 })();
