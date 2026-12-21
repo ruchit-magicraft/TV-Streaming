@@ -29,6 +29,15 @@ class SiteStore(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("sites", Context.MODE_PRIVATE)
 
+    init {
+        if (!prefs.getBoolean(KEY_SEEDED, false)) {
+            prefs.edit().putBoolean(KEY_SEEDED, true).apply()
+            if (!prefs.contains(KEY)) {
+                saveAll(DEFAULT_SITES.map { it.copy() })
+            }
+        }
+    }
+
     fun all(): MutableList<Site> {
         val raw = prefs.getString(KEY, null) ?: return mutableListOf()
         return runCatching {
@@ -122,6 +131,10 @@ class SiteStore(private val context: Context) {
 
     companion object {
         private const val KEY = "sites"
+        private const val KEY_SEEDED = "seeded"
+        private val DEFAULT_SITES = listOf(
+            Site(name = "7Movies", url = "https://7movies.mn", starred = true)
+        )
         fun hostKey(url: String?) =
             url?.let { runCatching { Uri.parse(it).host }.getOrNull() }?.lowercase()?.removePrefix("www.")
         fun normalize(url: String) = url.trim().trimEnd('/').lowercase()
