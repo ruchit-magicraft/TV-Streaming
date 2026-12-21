@@ -134,6 +134,7 @@ class MainActivity : Activity() {
         adBlocker.init()
         buildLayout()
         configureWebView()
+        handler.postDelayed({ AppUpdater.check(this, manual = false) { showHud(it) } }, 2000L)
 
         migrateOldHome()
         applyMode(announce = false)
@@ -819,6 +820,10 @@ class MainActivity : Activity() {
                 dlg.dismiss()
                 showHud("Cache & cookies cleared")
                 showAppSettings(onBack)
+            },
+            settingRow(R.drawable.ic_tv_player, "Check for updates", "GitHub Releases · v${BuildConfig.VERSION_NAME}", "Check") {
+                dlg.dismiss()
+                AppUpdater.check(this, manual = true) { showHud(it) }
             }
         )
 

@@ -43,6 +43,7 @@ MainActivity (single activity, singleTask)
 ├── SiteStore      (SharedPreferences "sites" + files/icons/<id>.png)
 ├── SitesUi        (AlertDialog flows)
 ├── AdBlocker      (SharedPreferences "adblock" + files/adblock-domains.txt)
+├── AppUpdater     (GitHub Releases check + ApkFileProvider + package installer)
 └── StreamSniffer  (thread-safe detector for .m3u8 / .mpd / .mp4 streams)
 ```
 
