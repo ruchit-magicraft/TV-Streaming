@@ -1,126 +1,66 @@
 # TV Web Shell
 
-An Android TV / Google TV / Fire TV app that shows a web app full screen and makes it usable with a TV remote. It also runs on phones and tablets.
+<p align="center">
+  <img width="520" src="app/src/main/res/drawable/banner.png" alt="TV Web Shell Banner" />
+</p>
 
-Developers and coding agents: start with [AGENTS.md](AGENTS.md) and [docs/HANDOVER.md](docs/HANDOVER.md).
+**TV Web Shell** is a lightweight, glassmorphic Android TV / Google TV web browser and streaming shell built in Kotlin with zero bloat—featuring a built-in Media3 video player, multi-level ad & pop-up blocker, voice dictation, and TV-remote-first navigation.
 
-## Build and install
+<details>
+<summary><strong>How it works</strong></summary>
 
-```bash
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+Websites open full screen in a native Android `WebView` enhanced with an injected spatial-navigation script (`tvnav.js`), network-level stream detection (`StreamSniffer`), and a domain/rule-based ad blocker (`AdBlocker`). When a playable stream (`.m3u8`, `.mpd`, `.mp4`) is detected, you can hand it off to the built-in Media3/ExoPlayer (`NativePlayerView`) with full D-pad controls, audio/subtitle switching, and automatic resume.
 
-To install on a real TV or Fire TV stick:
+</details>
 
-1. Turn on Developer options and network/ADB debugging on the TV.
-2. Connect and install:
+## ✨ Features
 
-```bash
-adb connect <tv-ip>:5555
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+- **Glassmorphic Start Screen:** Starred-site cards, `Add site`, `All sites`, and top-right `Settings` pill.
+- **Built-in Media3 Video Player:** Opens detected `.m3u8` / `.mpd` / `.mp4` streams in a full-screen TV player with:
+  - Auto-resume from current playback position (both top-level `<video>` and HLS `<iframe>` segments)
+  - Direct **Language**, **Quality**, **Subtitle**, **Settings** (Speed `0.75x–2x`, Aspect `Fit/Fill`), and **Streams** controls
+  - App-wide defaults (e.g. Hindi audio & `1080p` quality auto-selected)
+  - YouTube-style **UP** to hide / **DOWN** to show controls and silent quick-seek (`10s → 30s → 60s`)
+- **Controlled Ad Blocker:** **Off / Lite / Standard / Strict** levels, **Allow pop-ups** toggle, **Hide blank ad boxes**, and per-page host allow/block controls powered by Peter Lowe + HaGeZi Light (~50k+ domains).
+- **Three Remote Modes:**
+  - **Selection (default):** Highlights links, buttons, and video players with D-pad navigation.
+  - **Cursor:** Accelerating on-screen pointer with click, drag, hover, and edge scroll.
+  - **Pass-through:** Sends D-pad keys straight to TV-native web apps.
+- **Speak to Type:** Voice dictation for webpage search boxes and native URL/site dialogs (`Search`/`Mic` remote key, `Text input` chooser, or mic buttons).
 
-The app appears in the TV launcher as **TV Web Shell**.
+## ⬇️ Download
 
-## Start screen
+Get the latest APK from [GitHub Releases](https://github.com/ruchit-magicraft/TV-Streaming/releases/latest).
 
-The app opens on a start screen. It shows a card for each **starred** site, plus two more cards:
+> 💡 Best experienced on a **Google TV / Android TV** device (also works on Android phones).
 
-- **Add site**: enter a name and URL. **★ Show on start screen** is ticked by default.
-- **All sites**: lists every saved site, starred or not.
+## ❓ How to Install
 
-Using the start screen:
+1. Download the latest `tv-web-shell-*.apk` from [Releases](https://github.com/ruchit-magicraft/TV-Streaming/releases/latest).
+2. Sideload it onto your TV using **Downloader**, a USB drive + file manager, or `adb`:
+   ```bash
+   adb install -r tv-web-shell-v0.1.0.apk
+   ```
+3. Open **TV Web Shell** from your TV's Apps row.
 
-- Move between cards with the D-pad and press **OK** to open a site.
-- **Hold OK** on a site card to open its options.
-- On a site, pressing **BACK** on the first page returns to the start screen. Pressing BACK twice on the start screen quits the app.
+## 🎮 Remote Controls
 
-A card shows a coloured letter until you've visited the site. After that it shows the site's own icon.
-
-### Options for each site
-
-Open them by holding OK on a card, or from **All sites**:
-
-- **Open**
-- **Star** or **Unstar**, which shows or hides the site's card on the start screen.
-- **Edit name / URL**
-- **Opens in**: choose the mode this site always opens in (Selection, Cursor or Pass-through).
-- **Site version**: choose whether this site always uses the mobile or the desktop site.
-- **Move earlier / Move later** to change the card order, or **Delete**.
-
-On a site, the menu (hold BACK) also has **Save this site**, **Star** or **Options** for the site you're viewing.
-
-Sites and their icons are stored on the device and kept when the app restarts.
-
-### Opening a URL from your computer
-
-```bash
-adb shell am start -n com.magicraft.tvshell/.MainActivity -d "https://your-app.example"
-```
-
-Local dev servers work too, because cleartext HTTP is allowed. For example: `http://192.168.1.20:3000`.
-
-## Ad blocker
-
-The ad blocker is on by default. It works in three ways:
-
-- **Blocks requests to ad servers.** Requests to known ad domains are cancelled before they load. The app downloads Peter Lowe's ad-server list (pgl.yoyo.org), refreshes it weekly, and uses a small built-in list until the first download finishes.
-- **Blocks pop-ups.** Pop-ups a page opens on its own are blocked. A pop-up you trigger yourself opens in the same view, unless it goes to an ad server.
-- **Blocks ad redirects.** Redirects that try to send the whole page to an ad server are stopped.
-
-To manage it, hold BACK and choose **Ad blocker**. There you can pick a protection level (**Off**, **Lite**, **Standard**, **Strict**), toggle **Allow pop-ups** or **Hide blank ad boxes**, view and allow blocked domains on the current page, update the filter list, and allow ads on the current saved site.
-
-If a site breaks with the blocker on, open its options (hold OK on its card) and choose **Ads: allowed on this site**.
-
-The blocker only cancels network requests. It does not hide page elements, so an empty space can remain where an ad would have been.
-
-## Remote controls
-
-| Key | Selection mode (default) | Cursor mode | Pass-through mode |
+| Key | Selection mode (default) | Cursor mode | Native Video Player |
 |---|---|---|---|
-| D-pad | Jumps a highlight between links, buttons and clickable cards | Moves the pointer. Hold it to speed up. At the screen edge, it scrolls. | Sent to the page as arrow keys |
-| OK | Activates the highlighted item | Taps under the pointer. Double-press OK to grab and drag with the D-pad; press OK (or BACK) to drop. | Sent to the page as Enter |
-| Hold OK | Switches to Cursor mode | Switches to Selection mode | — |
-| BACK | Exits fullscreen, then goes back a page. On the first page, returns to the start screen. | same | same |
-| MENU / hold BACK | Opens the shell menu | same | same |
-| Play/Pause, FF/RW | Toggles the page's video, seeks ±10 s | same | same |
+| **D-pad** | Jump highlight between items & players | Move pointer (hold to accelerate) | Scrub timeline / navigate controls |
+| **UP / DOWN** | Navigate up / down | Move pointer / scroll at edges | **UP** (on seekbar) hides controls; **DOWN** shows |
+| **OK** | Activate item / open Text input / enter player pointer | Tap (double-press to drag) | Play / Pause (or select control) |
+| **Hold OK** | Switch to Cursor mode | Switch to Selection mode | — |
+| **BACK** | Exit fullscreen / go back / start screen | Same | Return to webpage |
+| **Hold BACK / MENU** | Open shell menu | Open shell menu | — |
 
-- **Selection mode** suits most websites. The first item is highlighted when a page loads.
-- **Built-in Video Player (Media3/ExoPlayer):** as a page (or embedded player) loads playable streams (`.m3u8`, `.mpd`, `.mp4`, etc.), you can open the stream in the app's own full-screen TV video player from **MENU → 📺 Open in Video Player**, from the **📺 Video Player** button in **Player controls**, or by clicking the bottom-right **📺 Video Player** pill. When an HLS master playlist is present, it automatically loads all video qualities, audio tracks, and subtitles together (accessible via **🎧 Tracks**). Use D-pad/OK/media keys to play, pause, seek, switch tracks or streams, and **BACK** to return to the webpage.
-- **Player controls overlay:** when a top-level `<video>` is playing, a **▶ Player controls** pill appears in the bottom-right corner. Click it in Cursor mode (or on touch), or press **MENU** / hold **BACK** and choose **▶ Player controls**, to open a TV-remote control bar with Play/Pause, a seek bar, **−10s / +10s**, **Exit Full** (when fullscreen), **Video Player** (when a stream is detected), and **Pointer** (to switch to the cursor for site-specific controls).
-- **Video players:** `<video>` and embedded `<iframe>` players are highlighted in red too. Pressing **OK** on an embedded player switches to the pointer on top of it, so you can reach its controls (quality, subtitles, settings). In fullscreen video, **UP or DOWN** opens the player controls overlay (or brings up the pointer for embedded iframe players). Left and right still seek, and OK plays or pauses. The app returns to Selection mode when you leave fullscreen or the page, or when you hold OK.
-- **Cursor mode** is the fallback for anything Selection mode can't reach, such as controls inside embedded players. It works there because it sends real touch and mouse events.
-- **Pass-through mode** is for web apps built for TV that handle arrow keys themselves, for example with a spatial navigation library.
-- **Speak to type (Voice input):** Whenever a webpage text field is focused, a **🎤 Speak** pill appears at bottom-left, or you can press the remote's **Search / Mic** key or **MENU → Speak to type** to dictate text directly into the field (including React/SPA search boxes). Native **Open URL** and **Add/Edit site** dialogs also have a **🎤** mic button next to each text field.
+## 🛠️ Development & Releases
 
-The menu also has these options: Start screen, All sites, Add a site, Open URL, Reload, Forward, Zoom, Request desktop site, Clear cache & cookies, and Exit.
-
-## Debugging the page
-
-Debug builds turn on WebView remote debugging. Open `chrome://inspect` in desktop Chrome while the TV or emulator is connected over adb.
-
-## Project layout
-
-```
-app/src/main/
-  java/com/magicraft/tvshell/
-    MainActivity.kt       WebView setup, key handling, modes, menu, fullscreen video
-    LauncherView.kt       start screen with the starred-site cards
-    PlayerControlsView.kt TV-remote player control overlay for HTML5 videos
-    NativePlayerView.kt   built-in Media3/ExoPlayer view for detected page streams
-    StreamSniffer.kt      media stream detector (.m3u8, .mpd, .mp4)
-    SiteStore.kt          saved sites and cached icons
-    SitesUi.kt        dialogs for All sites, add/edit and per-site options
-    AdBlocker.kt      ad-domain list (download, cache, matching)
-    CursorView.kt     on-screen pointer for Cursor mode
-  assets/
-    tvnav.js          injected for Selection mode and the media keys
-  res/drawable/       TV banner and app icon
-```
-
-## Known limits
-
-- The media keys control a `<video>` in the top-level page. If the video is inside a cross-origin iframe, the shell sends Space or arrow keys to the page instead.
-- Selection mode cannot move between the controls inside an embedded player. It hands over to the pointer instead, as described above.
-- To publish on Google Play for TV, you need a release signing config and the TV app quality checklist. The content you show must also be properly licensed.
+- **Build debug APK:** `./gradlew assembleDebug`
+- **Install on connected TV/emulator:** `./gradlew installDebug`
+- **Architecture & handover notes:** [docs/HANDOVER.md](docs/HANDOVER.md)
+- **Publish a new release:** Tag a version and push to trigger `.github/workflows/release.yml`:
+  ```bash
+  git tag v0.2.0
+  git push origin v0.2.0
+  ```
