@@ -64,3 +64,13 @@ Get the latest APK from [GitHub Releases](https://github.com/ruchit-magicraft/TV
   git tag v0.2.0
   git push origin v0.2.0
   ```
+
+## 🤝 Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, emulator instructions, project structure, and guidelines.
+
+## 📄 License & Disclaimer
+
+Licensed under the [MIT License](LICENSE) — Copyright © 2026 Magicraft Solutions.
+
+**Disclaimer:** TV Web Shell is a neutral, general-purpose web browser shell for Android TV. It does not host or provide any media content; users are responsible for ensuring they have the rights to access any websites or streams they open. See [SECURITY.md](SECURITY.md) for details.
