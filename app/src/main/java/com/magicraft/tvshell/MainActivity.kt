@@ -136,7 +136,7 @@ class MainActivity : Activity() {
         configureWebView()
         handler.postDelayed({ AppUpdater.check(this, manual = false) { showHud(it) } }, 2000L)
 
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
             ) { handleBack() }
