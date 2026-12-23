@@ -672,8 +672,6 @@ class MainActivity : Activity() {
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
             setPadding(dp(24), dp(22), dp(24), dp(20))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
@@ -827,11 +825,21 @@ class MainActivity : Activity() {
             }
         )
 
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
         rows.forEachIndexed { idx, r ->
-            panel.addView(r, LinearLayout.LayoutParams(
+            listBox.addView(r, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { if (idx > 0) topMargin = dp(8) })
         }
+
+        panel.addView(GlassDialog.cappedScroll(this, listBox), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
 
         val closeBtn = TextView(this).apply {
             text = if (onBack != null) "Back" else "Close"

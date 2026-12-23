@@ -33,8 +33,6 @@ object GlassDialog {
     fun panel(ctx: Context, title: String, subtitle: String = ""): Pair<LinearLayout, AlertDialog> {
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
             setPadding(dp(ctx, 24), dp(ctx, 22), dp(ctx, 24), dp(ctx, 20))
             background = GradientDrawable().apply {
                 cornerRadius = dp(ctx, 22).toFloat()
@@ -88,6 +86,23 @@ object GlassDialog {
             setOnFocusChangeListener { _, has -> applyStyle(has) }
         }
 
+    fun cappedScroll(ctx: Context, content: View): ScrollView {
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.55f).toInt()
+        return object : ScrollView(ctx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(
+                    widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST)
+                )
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            clipChildren = true
+            clipToPadding = true
+            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
     fun choice(
         ctx: Context,
         title: String,
@@ -103,7 +118,7 @@ object GlassDialog {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(ctx, 2), dp(ctx, 2), dp(ctx, 2), dp(ctx, 2))
+            setPadding(dp(ctx, 6), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4))
         }
 
         var initialFocus: View? = null
@@ -168,16 +183,9 @@ object GlassDialog {
             ).apply { if (idx > 0) topMargin = dp(ctx, 8) })
         }
 
-        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.58f).toInt()
-        val scroll = ScrollView(ctx).apply {
-            isVerticalScrollBarEnabled = false
-            clipChildren = false
-            clipToPadding = false
-            addView(listBox, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        panel.addView(scroll, LinearLayout.LayoutParams(
+        panel.addView(cappedScroll(ctx, listBox), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            if (options.size > 6) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
         val closeBtn = pillButton(ctx, negativeLabel) { dlg.dismiss(); onNegative?.invoke() }
