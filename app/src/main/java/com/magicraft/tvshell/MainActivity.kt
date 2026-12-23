@@ -136,6 +136,12 @@ class MainActivity : Activity() {
         configureWebView()
         handler.postDelayed({ AppUpdater.check(this, manual = false) { showHud(it) } }, 2000L)
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { handleBack() }
+        }
+
         migrateOldHome()
         applyMode(announce = false)
         val launchUrl = intent?.dataString
@@ -646,6 +652,12 @@ class MainActivity : Activity() {
             Mode.FOCUS -> handleFocusKey(event) || super.dispatchKeyEvent(event)
             Mode.PASSTHROUGH -> super.dispatchKeyEvent(event)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Handled via dispatchKeyEvent and OnBackInvokedDispatcher")
+    override fun onBackPressed() {
+        handleBack()
     }
 
     private fun handleBack() {
