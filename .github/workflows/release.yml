@@ -29,8 +29,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode release keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.jks
+
       - name: Build APK
-        run: ./gradlew assembleDebug
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease
 
       - name: Prepare release asset
         run: |
@@ -39,7 +47,7 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           fi
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/tv-web-shell-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/tv-web-shell-${TAG}.apk"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
