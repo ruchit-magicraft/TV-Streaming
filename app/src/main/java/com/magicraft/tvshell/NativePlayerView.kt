@@ -1009,35 +1009,52 @@ class NativePlayerView(
         val p = player ?: return
         val (glassPanel, dlg) = GlassDialog.panel(context, "Audio & Quality & Subtitles", "")
 
-        val cols = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, dp(8))
+        data class ColEntry(val tv: TextView, val rawLabel: String, val isActive: () -> Boolean)
+        val audioEntries = mutableListOf<ColEntry>()
+        val qualityEntries = mutableListOf<ColEntry>()
+        val subEntries = mutableListOf<ColEntry>()
+
+        fun paintEntry(entry: ColEntry, focused: Boolean) {
+            val active = entry.isActive()
+            entry.tv.text = if (active) "✓  ${entry.rawLabel}" else entry.rawLabel
+            entry.tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            entry.tv.setTextColor(when {
+                focused -> 0xFF111111.toInt()
+                active -> PlayerUiHelper.ACCENT
+                else -> Color.WHITE
+            })
+            entry.tv.background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(if (focused) Color.WHITE else Color.TRANSPARENT)
+            }
         }
 
-        fun colItem(label: String, active: Boolean, onClick: () -> Unit): TextView {
-            return TextView(context).apply {
-                text = if (active) "✓  $label" else label
+        fun refreshEntries(entries: List<ColEntry>) {
+            entries.forEach { paintEntry(it, it.tv.hasFocus()) }
+        }
+
+        fun colItem(
+            label: String,
+            entries: MutableList<ColEntry>,
+            isActive: () -> Boolean,
+            onClick: () -> Unit
+        ): TextView {
+            val tv = TextView(context).apply {
                 textSize = 13.5f
-                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 isFocusable = true
                 isClickable = true
                 maxLines = 1
-                fun applyVisual(focused: Boolean) {
-                    setTextColor(when {
-                        focused -> 0xFF111111.toInt()
-                        active -> PlayerUiHelper.ACCENT
-                        else -> Color.WHITE
-                    })
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(8).toFloat()
-                        setColor(if (focused) Color.WHITE else Color.TRANSPARENT)
-                    }
-                }
-                applyVisual(false)
-                setOnFocusChangeListener { _, f -> applyVisual(f) }
-                setOnClickListener { dlg.dismiss(); onClick(); onBack?.invoke() }
             }
+            val entry = ColEntry(tv, label, isActive)
+            entries += entry
+            paintEntry(entry, false)
+            tv.setOnFocusChangeListener { _, f -> paintEntry(entry, f) }
+            tv.setOnClickListener {
+                onClick()
+                refreshEntries(entries)
+            }
+            return tv
         }
 
         fun colHeader(text: String) = TextView(context).apply {
@@ -1048,10 +1065,24 @@ class NativePlayerView(
             setPadding(dp(10), 0, 0, dp(6))
         }
 
+        val headersRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        headersRow.addView(colHeader("Audio"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        headersRow.addView(View(context), LinearLayout.LayoutParams(dp(1), 1))
+        headersRow.addView(colHeader("Quality"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        headersRow.addView(View(context), LinearLayout.LayoutParams(dp(1), 1))
+        headersRow.addView(colHeader("Subtitle"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        glassPanel.addView(headersRow)
+
+        val cols = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+
         val audioCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        audioCol.addView(colHeader("Audio"))
         val audioGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        val audioOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
         if (audioGroups.isEmpty()) {
             audioCol.addView(TextView(context).apply {
                 text = "Default"
@@ -1067,12 +1098,11 @@ class NativePlayerView(
                         fmt.label?.takeIf { it.isNotBlank() },
                         fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
                     ).distinct().joinToString(" · ").ifEmpty { "Audio ${i + 1}" }
-                    val active = if (audioOverride != null) {
-                        audioOverride.mediaTrackGroup == group.mediaTrackGroup && i in audioOverride.trackIndices
-                    } else {
-                        group.isTrackSelected(i)
-                    }
-                    audioCol.addView(colItem(label, active) {
+                    audioCol.addView(colItem(label, audioEntries, isActive = {
+                        val ov = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+                        if (ov != null) ov.mediaTrackGroup == group.mediaTrackGroup && i in ov.trackIndices
+                        else group.isTrackSelected(i)
+                    }) {
                         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
@@ -1083,22 +1113,31 @@ class NativePlayerView(
         }
 
         val qualityCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        qualityCol.addView(colHeader("Quality"))
-        val videoOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
-        qualityCol.addView(colItem("Auto", videoOverride == null) {
+        qualityCol.addView(colItem("Auto", qualityEntries, isActive = {
+            p.trackSelectionParameters.overrides.values.none { it.type == C.TRACK_TYPE_VIDEO }
+        }) {
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                 .build()
         })
         val videoGroup = p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
         if (videoGroup != null) {
+            // Deduplicate identical heights, keeping the highest bitrate rendition per height.
+            val bestByHeight = linkedMapOf<Int, Int>()
             for (i in 0 until videoGroup.length) {
                 val fmt = videoGroup.getTrackFormat(i)
-                val label = if (fmt.height > 0) "${fmt.height}p" else "Q${i + 1}"
-                val active = videoOverride != null &&
-                    videoOverride.mediaTrackGroup == videoGroup.mediaTrackGroup &&
-                    i in videoOverride.trackIndices
-                qualityCol.addView(colItem(label, active) {
+                val key = if (fmt.height > 0) fmt.height else -(i + 1)
+                val prevIdx = bestByHeight[key]
+                if (prevIdx == null || fmt.bitrate > videoGroup.getTrackFormat(prevIdx).bitrate) {
+                    bestByHeight[key] = i
+                }
+            }
+            bestByHeight.entries.sortedByDescending { it.key }.forEach { (height, i) ->
+                val label = if (height > 0) "${height}p" else "Q${i + 1}"
+                qualityCol.addView(colItem(label, qualityEntries, isActive = {
+                    val ov = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                    ov != null && ov.mediaTrackGroup == videoGroup.mediaTrackGroup && i in ov.trackIndices
+                }) {
                     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                         .setOverrideForType(TrackSelectionOverride(videoGroup.mediaTrackGroup, i))
                         .build()
@@ -1107,11 +1146,10 @@ class NativePlayerView(
         }
 
         val subCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        subCol.addView(colHeader("Subtitle"))
-        val subsDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
-        val textOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
         val textGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        subCol.addView(colItem("Off", subsDisabled || textGroups.isEmpty()) {
+        subCol.addView(colItem("Off", subEntries, isActive = {
+            p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) || textGroups.isEmpty()
+        }) {
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
@@ -1123,12 +1161,13 @@ class NativePlayerView(
                     fmt.label?.takeIf { it.isNotBlank() },
                     fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
                 ).distinct().joinToString(" · ").ifEmpty { "Subtitle ${i + 1}" }
-                val active = !subsDisabled && if (textOverride != null) {
-                    textOverride.mediaTrackGroup == group.mediaTrackGroup && i in textOverride.trackIndices
-                } else {
-                    group.isTrackSelected(i)
-                }
-                subCol.addView(colItem(label, active) {
+                subCol.addView(colItem(label, subEntries, isActive = {
+                    val disabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                    if (disabled) return@colItem false
+                    val ov = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
+                    if (ov != null) ov.mediaTrackGroup == group.mediaTrackGroup && i in ov.trackIndices
+                    else group.isTrackSelected(i)
+                }) {
                     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
@@ -1137,13 +1176,19 @@ class NativePlayerView(
             }
         }
 
+        fun scrollableCol(child: View) = android.widget.ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            isFillViewport = false
+            addView(child, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         fun divider() = View(context).apply { setBackgroundColor(0x22FFFFFF) }
-        cols.addView(audioCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        val maxColHeight = (resources.displayMetrics.heightPixels * 0.56f).toInt()
+        cols.addView(scrollableCol(audioCol), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(6) })
         cols.addView(divider(), LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
-        cols.addView(qualityCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        cols.addView(scrollableCol(qualityCol), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = dp(6); rightMargin = dp(6) })
         cols.addView(divider(), LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
-        cols.addView(subCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
-        glassPanel.addView(cols)
+        cols.addView(scrollableCol(subCol), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = dp(6) })
+        glassPanel.addView(cols, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxColHeight))
 
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
