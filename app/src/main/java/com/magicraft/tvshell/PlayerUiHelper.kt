@@ -84,21 +84,14 @@ object PlayerUiHelper {
         val icon: ImageView
         val label: TextView
 
+        private var uiScale = 1.0f
+        private var currentFocused = false
+
         init {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             isClickable = true
-            val iconOnly = labelText.isEmpty()
-            val hPad = dp(ctx, when {
-                primary && iconOnly -> 18
-                primary -> 20
-                iconOnly -> 13
-                else -> 14
-            })
-            val vPad = dp(ctx, if (primary) 12 else 10)
-            setPadding(hPad, vPad, hPad, vPad)
-
             val iconSize = dp(ctx, if (primary) 20 else 18)
             icon = ImageView(ctx).apply {
                 setImageResource(iconRes)
@@ -116,19 +109,49 @@ object PlayerUiHelper {
             }
             addView(label, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+            applySizing(labelText.isEmpty())
             applyVisual(false)
             setOnClickListener { onClick() }
             setOnFocusChangeListener { _, hasFocus ->
+                currentFocused = hasFocus
                 applyVisual(hasFocus)
                 animate().scaleX(if (hasFocus) 1.07f else 1f).scaleY(if (hasFocus) 1.07f else 1f)
                     .setDuration(100).start()
             }
         }
 
+        fun setScale(scale: Float) {
+            uiScale = scale.coerceIn(0.85f, 1.5f)
+            scaleX = if (currentFocused) 1.07f else 1f
+            scaleY = if (currentFocused) 1.07f else 1f
+            applySizing(label.text.isNullOrEmpty())
+            applyVisual(currentFocused)
+            requestLayout()
+        }
+
+        private fun applySizing(iconOnly: Boolean) {
+            val hPad = dp(context, (when {
+                primary && iconOnly -> 18
+                primary -> 20
+                iconOnly -> 13
+                else -> 14
+            } * uiScale).toInt())
+            val vPad = dp(context, ((if (primary) 12 else 10) * uiScale).toInt())
+            setPadding(hPad, vPad, hPad, vPad)
+
+            val iconSize = dp(context, ((if (primary) 20 else 18) * uiScale).toInt())
+            icon.layoutParams = (icon.layoutParams as? LayoutParams)?.apply {
+                width = iconSize
+                height = iconSize
+            } ?: LayoutParams(iconSize, iconSize)
+            label.textSize = (if (primary) 15f else 13.5f) * uiScale
+        }
+
         fun update(iconRes: Int, labelText: String) {
             icon.setImageResource(iconRes)
             label.text = labelText
             label.visibility = if (labelText.isEmpty()) GONE else VISIBLE
+            applySizing(labelText.isEmpty())
         }
 
         private fun applyVisual(focused: Boolean) {
@@ -136,7 +159,7 @@ object PlayerUiHelper {
             icon.imageTintList = ColorStateList.valueOf(fg)
             label.setTextColor(fg)
             background = GradientDrawable().apply {
-                cornerRadius = dp(context, 24).toFloat()
+                cornerRadius = dp(context, (24 * uiScale).toInt()).toFloat()
                 setColor(when {
                     focused -> Color.WHITE
                     primary -> ACCENT

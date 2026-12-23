@@ -72,11 +72,20 @@ class StreamSniffer {
         }
         if (IGNORED_EXTENSIONS.any { path.endsWith(it) }) return false
 
+        val lowerUrl = urlStr.lowercase()
         val isManifest = MANIFEST_EXTENSIONS.any { path.endsWith(it) } ||
-            urlStr.contains(".m3u8", ignoreCase = true) ||
-            urlStr.contains(".mpd", ignoreCase = true)
+            lowerUrl.contains(".m3u8") ||
+            lowerUrl.contains(".mpd") ||
+            lowerUrl.contains("format=hls") ||
+            lowerUrl.contains("type=m3u8") ||
+            lowerUrl.contains("application/vnd.apple.mpegurl") ||
+            lowerUrl.contains("application/x-mpegurl") ||
+            lowerUrl.contains("application/dash+xml") ||
+            (lowerUrl.contains("/hls/") && !path.endsWith(".js") && !path.endsWith(".css"))
         val isVideoFile = VIDEO_EXTENSIONS.any { path.endsWith(it) } ||
-            urlStr.contains("mime=video/", ignoreCase = true)
+            lowerUrl.contains("mime=video/") ||
+            lowerUrl.contains("video/mp4") ||
+            lowerUrl.contains("video/webm")
 
         if (!isManifest && !isVideoFile) return false
 

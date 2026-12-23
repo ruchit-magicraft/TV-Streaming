@@ -18,7 +18,7 @@ Websites open full screen in a native Android `WebView` enhanced with an injecte
 - **Glassmorphic Start Screen:** Starred-site cards, `Add site`, `All sites`, and top-right `Settings` pill.
 - **Built-in Media3 Video Player:** Opens detected `.m3u8` / `.mpd` / `.mp4` streams in a full-screen TV player with:
   - Auto-resume from current playback position (both top-level `<video>` and HLS `<iframe>` segments, plus persistent per-URL resume history)
-  - Direct **Language**, **Quality**, **Subtitle**, **Settings** (Speed `0.5x–2x`, Picture Fit `Fit/Fill/Stretch`, Control Size `0.85x–1.5x TV`, Gradient/Solid bar, Sleep timer, Subtitle Style), and **Streams** controls
+  - Direct **Audio & Quality & Subtitles** 3-column panel, **Settings** hub (`Quality` / `Server` / `Subtitles` / `Audio` tiles, **Source** switcher with `Active` / `Ready` / `Failed` status + auto-failover & seamless resume, **Playback** `0.5x–2x` & `Fit/Fill/Stretch` & `0.85x–1.5x TV` size & Gradient/Solid bar, **Sleep timer**, **Show subtitles** toggle, **Subtitle style**)
   - Subtitle styling (Size `75%–200%`, Color, Shadow/Box/Outline background, raised vertical position)
   - App-wide defaults (e.g. Hindi audio & `1080p` quality auto-selected)
   - YouTube-style **UP** to hide / **DOWN** to show controls and silent quick-seek (`10s → 30s → 60s`)

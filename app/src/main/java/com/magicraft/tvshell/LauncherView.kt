@@ -31,6 +31,7 @@ class LauncherView(context: Context, private val listener: Listener) : FrameLayo
         fun onAddSite()
         fun onAllSites()
         fun onSettings()
+        fun onDebugTest() {}
     }
 
     private val density = resources.displayMetrics.density
@@ -91,8 +92,16 @@ class LauncherView(context: Context, private val listener: Listener) : FrameLayo
             textSize = 15f
             setPadding(0, dp(4), 0, 0)
         })
-        val pill = settingsPill().apply { id = View.generateViewId() }
+        val pill = headerPill(R.drawable.ic_settings, "Settings") { listener.onSettings() }
+            .apply { id = View.generateViewId() }
         headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (BuildConfig.DEBUG) {
+            val testPill = headerPill(R.drawable.ic_play, "Test") { listener.onDebugTest() }
+                .apply { id = View.generateViewId() }
+            headerRow.addView(testPill, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(10) })
+        }
         headerRow.addView(pill, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
@@ -163,18 +172,18 @@ class LauncherView(context: Context, private val listener: Listener) : FrameLayo
 
     // ------------------------------------------------------------ header pill & cards
 
-    private fun settingsPill(): View = LinearLayout(context).apply {
+    private fun headerPill(iconRes: Int, labelText: String, onClick: () -> Unit): View = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         isFocusable = true
         isClickable = true
         setPadding(dp(16), dp(10), dp(18), dp(10))
         val icon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_settings)
+            setImageResource(iconRes)
             imageTintList = ColorStateList.valueOf(Color.WHITE)
         }
         val text = TextView(context).apply {
-            text = "Settings"
+            text = labelText
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -194,7 +203,7 @@ class LauncherView(context: Context, private val listener: Listener) : FrameLayo
             }
         }
         applyPill(false)
-        setOnClickListener { listener.onSettings() }
+        setOnClickListener { onClick() }
         setOnFocusChangeListener { v, has ->
             applyPill(has)
             v.animate().scaleX(if (has) 1.06f else 1f).scaleY(if (has) 1.06f else 1f).setDuration(110).start()

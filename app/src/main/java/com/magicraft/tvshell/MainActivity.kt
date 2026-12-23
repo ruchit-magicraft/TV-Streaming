@@ -60,6 +60,24 @@ class MainActivity : Activity() {
     private var launcherVisible = false
     private var playerControlsVisible = false
     private var nativePlayerVisible = false
+    private var awaitingNewStreamSwitch = false
+    private var streamUrlsBeforeSwitch: Set<String> = emptySet()
+    private var streamRetryCount = 0
+    private val streamRetryRunnable = object : Runnable {
+        override fun run() {
+            if (launcherVisible || nativePlayerVisible || streamSniffer.hasStreams()) {
+                streamRetryCount = 0
+                return
+            }
+            if (streamRetryCount < MAX_STREAM_RETRIES) {
+                streamRetryCount++
+                pollVideoState()
+                if (!streamSniffer.hasStreams() && streamRetryCount < MAX_STREAM_RETRIES) {
+                    handler.postDelayed(this, STREAM_RETRY_DELAY_MS)
+                }
+            }
+        }
+    }
     private var hasVideoOnPage = false
     private var lastVideoPositionSec = 0.0
     private var lastPageBaseUrl: String? = null
@@ -179,6 +197,9 @@ class MainActivity : Activity() {
         hidePlayerControls()
         stopVideoPoll()
         hasVideoOnPage = false
+        awaitingNewStreamSwitch = false
+        streamUrlsBeforeSwitch = emptySet()
+        cancelStreamRetries()
         playerPill.visibility = View.GONE
         if (customView != null) exitFullscreen()
         stopCursorMotion()
@@ -265,6 +286,9 @@ class MainActivity : Activity() {
             override fun onAddSite() = sitesUi.showAdd()
             override fun onAllSites() = sitesUi.showList()
             override fun onSettings() = showAppSettings()
+            override fun onDebugTest() {
+                if (BuildConfig.DEBUG) openUrl("https://vidrift.net/")
+            }
         }).apply { visibility = View.GONE }
         root.addView(launcher, FrameLayout.LayoutParams(match))
 
@@ -290,8 +314,8 @@ class MainActivity : Activity() {
         }
         root.addView(playerPill, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply { rightMargin = (24 * density).toInt(); bottomMargin = (20 * density).toInt() })
+            Gravity.TOP or Gravity.END
+        ).apply { rightMargin = (24 * density).toInt(); topMargin = (20 * density).toInt() })
 
         voicePill = TextView(this).apply {
             text = "🎤  Speak"
@@ -338,7 +362,8 @@ class MainActivity : Activity() {
         nativePlayer = NativePlayerView(
             this,
             onCloseRequested = { closeNativePlayer() },
-            onToast = { msg -> showHud(msg) }
+            onToast = { msg -> showHud(msg) },
+            onSwitchServerOnPage = { switchServerOnPage() }
         ).apply { visibility = View.GONE }
         root.addView(nativePlayer, FrameLayout.LayoutParams(match))
 
@@ -419,6 +444,7 @@ class MainActivity : Activity() {
                 lastPageBaseUrl = url?.substringBefore('#')
                 currentPageHost = url?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
                 streamSniffer.clear()
+                cancelStreamRetries()
                 playerPill.visibility = View.GONE
                 leaveTempCursor()
                 adsAllowedOnPage = siteStore.findByHost(url)?.allowAds == true
@@ -428,11 +454,17 @@ class MainActivity : Activity() {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 val base = url?.substringBefore('#') ?: return
                 if (!isReload && base != lastPageBaseUrl) {
+                    val prevUri = lastPageBaseUrl?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                    val nextUri = runCatching { android.net.Uri.parse(base) }.getOrNull()
+                    val samePagePath = prevUri != null && nextUri != null &&
+                        prevUri.host == nextUri.host && prevUri.path == nextUri.path
                     lastPageBaseUrl = base
-                    currentPageHost = runCatching { android.net.Uri.parse(url).host }.getOrNull()
-                    hasVideoOnPage = false
-                    lastVideoPositionSec = 0.0
-                    streamSniffer.clear()
+                    currentPageHost = nextUri?.host
+                    if (!samePagePath) {
+                        hasVideoOnPage = false
+                        lastVideoPositionSec = 0.0
+                        streamSniffer.clear()
+                    }
                     pollVideoState()
                 }
             }
@@ -447,7 +479,15 @@ class MainActivity : Activity() {
                     adBlocker.recordSeenHost(request.url.host, currentPageHost)
                 }
                 if (streamSniffer.inspectRequest(request, currentUserAgent)) {
-                    handler.post { pollVideoState() }
+                    val detectedUrl = request.url.toString()
+                    handler.post {
+                        cancelStreamRetries()
+                        if (awaitingNewStreamSwitch && detectedUrl !in streamUrlsBeforeSwitch) {
+                            awaitingNewStreamSwitch = false
+                            showHud("New source ready — tap Video Player")
+                        }
+                        pollVideoState()
+                    }
                 }
                 return null
             }
@@ -470,6 +510,7 @@ class MainActivity : Activity() {
                     )
                 }
                 startVideoPoll()
+                scheduleStreamRetries()
                 // Highlight the first item so the user immediately sees where they are.
                 if (mode == Mode.FOCUS) {
                     handler.postDelayed({ if (mode == Mode.FOCUS) runNav("__tvnav.init()", null) }, 400)
@@ -1452,6 +1493,18 @@ class MainActivity : Activity() {
         handler.postDelayed(videoPollRunnable, 500L)
     }
 
+    private fun scheduleStreamRetries() {
+        cancelStreamRetries()
+        if (launcherVisible || streamSniffer.hasStreams()) return
+        streamRetryCount = 0
+        handler.postDelayed(streamRetryRunnable, STREAM_RETRY_DELAY_MS)
+    }
+
+    private fun cancelStreamRetries() {
+        handler.removeCallbacks(streamRetryRunnable)
+        streamRetryCount = 0
+    }
+
     private fun stopVideoPoll() {
         handler.removeCallbacks(videoPollRunnable)
     }
@@ -1481,7 +1534,13 @@ class MainActivity : Activity() {
             val showPill = !launcherVisible && !playerControlsVisible && !nativePlayerVisible &&
                 (playing || customView != null || hasStream)
             if (showPill) {
-                playerPill.text = if (playing || customView != null) "▶  Player controls" else "📺  Video Player"
+                playerPill.text = when {
+                    awaitingNewStreamSwitch -> "🔎  Pick server…"
+                    streamUrlsBeforeSwitch.isNotEmpty() && streamSniffer.list().any { it.url !in streamUrlsBeforeSwitch } ->
+                        "📺  New source ready"
+                    playing || customView != null -> "▶  Player controls"
+                    else -> "📺  Video Player"
+                }
             }
             playerPill.visibility = if (showPill) View.VISIBLE else View.GONE
             val showVoice = !launcherVisible && !playerControlsVisible && !nativePlayerVisible &&
@@ -1503,6 +1562,8 @@ class MainActivity : Activity() {
             showHud("No playable video stream detected yet")
             return
         }
+        awaitingNewStreamSwitch = false
+        streamUrlsBeforeSwitch = emptySet()
         val pageUrl = webView.url.orEmpty()
         hidePlayerControls()
         stopCursorMotion()
@@ -1541,6 +1602,15 @@ class MainActivity : Activity() {
             }
             enterImmersive()
         }
+    }
+
+    private fun switchServerOnPage() {
+        streamUrlsBeforeSwitch = streamSniffer.list().map { it.url }.toSet()
+        awaitingNewStreamSwitch = true
+        closeNativePlayer()
+        enterTempCursor(webView.width / 2f, webView.height / 2f)
+        showHud("Pick another server on page — new source will be captured")
+        pollVideoState()
     }
 
     private fun closeNativePlayer() {
@@ -1615,6 +1685,35 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- menu & dialogs
 
+    private fun showDebugStreamLog(onBack: (() -> Unit)? = null) {
+        val detected = streamSniffer.list().map {
+            GlassDialog.Option(it.label, it.url.take(96), badge = "STREAM", accentBadge = true)
+        }
+        val recent = streamSniffer.recentRequestUrls().asReversed().take(20).map { url ->
+            val short = url.substringBefore('?').takeLast(52)
+            GlassDialog.Option(short, url.take(96), badge = "REQ")
+        }
+        val all = detected + recent
+        if (all.isEmpty()) {
+            showHud("No recent requests captured")
+            onBack?.invoke()
+            return
+        }
+        GlassDialog.choice(
+            ctx = this,
+            title = "Stream log (Debug)",
+            options = all,
+            negativeLabel = "Back",
+            onSelect = { idx ->
+                val url = if (idx < detected.size) streamSniffer.list()[idx].url
+                else streamSniffer.recentRequestUrls().asReversed()[idx - detected.size]
+                showHud(url.take(90))
+                android.util.Log.d("TVShell", "StreamLog picked: $url")
+            },
+            onNegative = { onBack?.invoke() }
+        )
+    }
+
     private fun showMenu() {
         cancelCursorDrag()
         stopCursorMotion()
@@ -1637,6 +1736,11 @@ class MainActivity : Activity() {
         if (onPage) {
             if (streamSniffer.hasStreams()) {
                 addItem("Open in Video Player", "Play detected stream in native player", badge = "Player", accent = true) { openNativePlayer() }
+            }
+            if (BuildConfig.DEBUG) {
+                addItem("Stream log (Debug)", "${streamSniffer.list().size} detected · ${streamSniffer.recentRequestUrls().size} recent", badge = "DBG") {
+                    showDebugStreamLog(onBack = { showMenu() })
+                }
             }
             if (hasVideoOnPage || customView != null) {
                 addItem("Player controls", "Remote bar for page video") { showPlayerControls() }
@@ -1808,6 +1912,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val STREAM_RETRY_DELAY_MS = 5_000L
+        private const val MAX_STREAM_RETRIES = 3
         private const val KEY_MODE = "mode"
         private const val KEY_DESKTOP = "desktop"
         private const val REQ_VOICE_INPUT = 4001

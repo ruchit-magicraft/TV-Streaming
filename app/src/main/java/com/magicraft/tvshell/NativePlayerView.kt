@@ -43,7 +43,8 @@ import java.net.URL
 class NativePlayerView(
     context: Context,
     private val onCloseRequested: () -> Unit,
-    private val onToast: (String) -> Unit
+    private val onToast: (String) -> Unit,
+    private val onSwitchServerOnPage: () -> Unit = {}
 ) : FrameLayout(context) {
 
     private fun dp(v: Int) = PlayerUiHelper.dp(context, v)
@@ -64,14 +65,13 @@ class NativePlayerView(
     private val rwBtn: PlayerUiHelper.ActionPill
     private val playPauseBtn: PlayerUiHelper.ActionPill
     private val ffBtn: PlayerUiHelper.ActionPill
-    private val langBtn: PlayerUiHelper.ActionPill
-    private val qualityBtn: PlayerUiHelper.ActionPill
     private val subtitleBtn: PlayerUiHelper.ActionPill
     private val settingsBtn: PlayerUiHelper.ActionPill
-    private val streamsBtn: PlayerUiHelper.ActionPill
 
     private var player: ExoPlayer? = null
     private var availableStreams: List<StreamSniffer.Stream> = emptyList()
+    private val failedStreamUrls = mutableSetOf<String>()
+    private val readyStreamUrls = mutableSetOf<String>()
     private var currentStream: StreamSniffer.Stream? = null
     private var currentPageUrl: String = ""
     private var pendingStartPositionMs = 0L
@@ -148,7 +148,10 @@ class NativePlayerView(
         ))
 
         // Full-screen scrim overlay
-        controlsOverlay = FrameLayout(context)
+        controlsOverlay = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
 
         // Top bar (gradient or solid)
         topBar = LinearLayout(context).apply {
@@ -156,6 +159,8 @@ class NativePlayerView(
             gravity = Gravity.CENTER_VERTICAL
             background = PlayerUiHelper.topScrim()
             setPadding(dp(48), dp(28), dp(48), dp(48))
+            clipChildren = false
+            clipToPadding = false
         }
         val titleBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -191,6 +196,8 @@ class NativePlayerView(
             orientation = LinearLayout.VERTICAL
             background = PlayerUiHelper.bottomScrim()
             setPadding(dp(48), dp(56), dp(48), dp(32))
+            clipChildren = false
+            clipToPadding = false
         }
 
         val seekRow = LinearLayout(context).apply {
@@ -243,24 +250,19 @@ class NativePlayerView(
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
         rwBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_replay_10, "") { seekBy(-10_000) }
         playPauseBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_pause, "", primary = true) { togglePlayPause() }
         ffBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_forward_10, "") { seekBy(10_000) }
 
-        langBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_lang, "") {
-            showTrackGroupPicker(C.TRACK_TYPE_AUDIO, "Audio language")
-        }.apply { visibility = View.GONE }
-        qualityBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_quality, "") {
-            showVideoQualityPicker()
-        }.apply { visibility = View.GONE }
         subtitleBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_subtitles, "") {
-            showTrackGroupPicker(C.TRACK_TYPE_TEXT, "Subtitles")
+            showAudioSubtitlesPanel()
         }.apply { visibility = View.GONE }
         settingsBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_settings, "") {
             showSettingsDialog()
         }
-        streamsBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_streams, "") { showStreamPicker() }
 
         val gap = dp(10)
         listOf(rwBtn, playPauseBtn, ffBtn).forEachIndexed { i, b ->
@@ -269,7 +271,7 @@ class NativePlayerView(
             ).apply { if (i > 0) leftMargin = gap })
         }
         actionRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        listOf(langBtn, qualityBtn, subtitleBtn, settingsBtn, streamsBtn).forEachIndexed { i, b ->
+        listOf(subtitleBtn, settingsBtn).forEachIndexed { i, b ->
             actionRow.addView(b, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { if (i > 0) leftMargin = gap })
@@ -315,9 +317,8 @@ class NativePlayerView(
         metaBadge.textSize = 14f * s
         timeText.textSize = 14f * s
         durationText.textSize = 14f * s
-        listOf(rwBtn, playPauseBtn, ffBtn, langBtn, qualityBtn, subtitleBtn, settingsBtn, streamsBtn).forEach { btn ->
-            btn.scaleX = s
-            btn.scaleY = s
+        listOf(rwBtn, playPauseBtn, ffBtn, subtitleBtn, settingsBtn).forEach { btn ->
+            btn.setScale(s)
         }
     }
 
@@ -378,6 +379,10 @@ class NativePlayerView(
         pageUrl: String = ""
     ) {
         availableStreams = allStreams
+        if (currentStream == null || allStreams.none { it.url == currentStream?.url }) {
+            failedStreamUrls.clear()
+            readyStreamUrls.clear()
+        }
         currentStream = stream
         currentPageUrl = pageUrl
         lastSavedAtMs = 0L
@@ -385,9 +390,6 @@ class NativePlayerView(
         appliedDefaultsForStream = false
         currentTitle = pageTitle.ifBlank { stream.label }
         currentSubtitle = pageSubtitle
-        streamsBtn.visibility = if (allStreams.size > 1) View.VISIBLE else View.GONE
-        langBtn.visibility = View.GONE
-        qualityBtn.visibility = View.GONE
         subtitleBtn.visibility = View.GONE
         titleLabel.text = currentTitle
         subtitleLabel.text = currentSubtitle
@@ -416,6 +418,12 @@ class NativePlayerView(
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 loadingBar.visibility = if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                if (playbackState == Player.STATE_READY) {
+                    currentStream?.url?.let {
+                        readyStreamUrls.add(it)
+                        failedStreamUrls.remove(it)
+                    }
+                }
                 if (playbackState == Player.STATE_READY && pendingStartPositionMs > 0L) {
                     val target = pendingStartPositionMs
                     pendingStartPositionMs = 0L
@@ -444,6 +452,25 @@ class NativePlayerView(
 
             override fun onPlayerError(error: PlaybackException) {
                 loadingBar.visibility = View.GONE
+                val failed = currentStream
+                val resumePos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                if (failed != null) {
+                    failedStreamUrls.add(failed.url)
+                    readyStreamUrls.remove(failed.url)
+                    val fallback = availableStreams.firstOrNull { it.url !in failedStreamUrls }
+                    if (fallback != null) {
+                        onToast("Stream failed — switching source…")
+                        play(
+                            fallback,
+                            availableStreams,
+                            startPositionMs = resumePos,
+                            pageTitle = currentTitle,
+                            pageSubtitle = currentSubtitle,
+                            pageUrl = currentPageUrl
+                        )
+                        return
+                    }
+                }
                 setControlsVisible(true)
                 onToast("Playback error: ${error.errorCodeName}")
             }
@@ -754,12 +781,390 @@ class NativePlayerView(
         val hasAudio = tracks.groups.count { it.type == C.TRACK_TYPE_AUDIO } > 1
         val hasMultiVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
         val hasText = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
-        langBtn.visibility = if (hasAudio) View.VISIBLE else View.GONE
-        qualityBtn.visibility = if (hasMultiVideo) View.VISIBLE else View.GONE
-        subtitleBtn.visibility = if (hasText) View.VISIBLE else View.GONE
+        subtitleBtn.visibility = if (hasText || hasAudio || hasMultiVideo) View.VISIBLE else View.GONE
     }
 
+    private fun activeQualityLabel(): String {
+        val p = player ?: return "Auto"
+        val override = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        if (override != null) {
+            val idx = override.trackIndices.firstOrNull() ?: 0
+            val h = runCatching { override.mediaTrackGroup.getFormat(idx).height }.getOrDefault(0)
+            return if (h > 0) "${h}p" else "Custom"
+        }
+        return "Auto"
+    }
+
+    private fun activeTrackLabel(trackType: Int, fallback: String): String {
+        val p = player ?: return fallback
+        if (trackType == C.TRACK_TYPE_TEXT && p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+            return "Off"
+        }
+        val override = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == trackType }
+        if (override != null) {
+            val idx = override.trackIndices.firstOrNull() ?: 0
+            val fmt = runCatching { override.mediaTrackGroup.getFormat(idx) }.getOrNull()
+            if (fmt != null) {
+                return listOfNotNull(
+                    fmt.label?.takeIf { it.isNotBlank() },
+                    fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                ).distinct().joinToString(" · ").ifEmpty { fallback }
+            }
+        }
+        for (g in p.currentTracks.groups) {
+            if (g.type != trackType) continue
+            for (i in 0 until g.length) {
+                if (g.isTrackSelected(i)) {
+                    val fmt = g.getTrackFormat(i)
+                    return listOfNotNull(
+                        fmt.label?.takeIf { it.isNotBlank() },
+                        fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                    ).distinct().joinToString(" · ").ifEmpty { fallback }
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun hasTrackType(trackType: Int): Boolean =
+        player?.currentTracks?.groups?.any { it.type == trackType } == true
+
+    private fun subtitlesEnabled(): Boolean {
+        val p = player ?: return false
+        if (!hasTrackType(C.TRACK_TYPE_TEXT) ||
+            p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        ) return false
+        return activeTrackLabel(C.TRACK_TYPE_TEXT, "Off") != "Off"
+    }
+
+    private fun streamHost(stream: StreamSniffer.Stream): String {
+        val host = runCatching { android.net.Uri.parse(stream.url).host.orEmpty() }.getOrDefault("")
+        return host.removePrefix("www.").ifBlank { "Default" }
+    }
+
+    private fun serverGroups(): List<Pair<String, List<StreamSniffer.Stream>>> {
+        if (availableStreams.isEmpty()) return emptyList()
+        return availableStreams.groupBy { streamHost(it) }.entries.map { it.key to it.value }
+    }
+
+    private fun activeServerName(): String =
+        currentStream?.let { streamHost(it) } ?: "Default"
+
+    private fun activeSourceLabel(): String =
+        currentStream?.label?.take(24) ?: "Default"
+
+    /** Mirrors a modern 2x2 Settings Hub: Quality, Server, Subtitles, Audio + quick rows below. */
     private fun showSettingsDialog() {
+        val p = player
+        val hasMultiVideo = p?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 } == true
+        val hasAudio = p?.currentTracks?.groups?.count { it.type == C.TRACK_TYPE_AUDIO }?.let { it > 1 } == true
+        val hasText = hasTrackType(C.TRACK_TYPE_TEXT)
+        val servers = serverGroups()
+        val hasMultiServers = servers.size > 1
+        val sleepName = sleepRemainingMinutes()?.let { "${it}m" } ?: "Off"
+        val subsOn = subtitlesEnabled()
+
+        val (glassPanel, dlg) = GlassDialog.panel(context, "Settings", activeSourceLabel())
+
+        fun tile(label: String, value: String, enabled: Boolean, onClick: () -> Unit): LinearLayout {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                isFocusable = enabled
+                isClickable = enabled
+                alpha = if (enabled) 1f else 0.45f
+                val titleTv = TextView(context).apply {
+                    text = label
+                    textSize = 12f
+                    setTextColor(0xFFAAAAAA.toInt())
+                }
+                val valTv = TextView(context).apply {
+                    text = value
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                }
+                addView(titleTv)
+                addView(valTv, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) })
+                fun applyVisual(focused: Boolean) {
+                    titleTv.setTextColor(if (focused) 0xFF444444.toInt() else 0xFFAAAAAA.toInt())
+                    valTv.setTextColor(if (focused) 0xFF111111.toInt() else Color.WHITE)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(if (focused) Color.WHITE else 0x26FFFFFF)
+                    }
+                }
+                applyVisual(false)
+                setOnFocusChangeListener { _, f -> applyVisual(f) }
+                if (enabled) setOnClickListener { dlg.dismiss(); onClick() }
+            }
+        }
+
+        val row1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(tile("Quality", activeQualityLabel(), hasMultiVideo) {
+            showAudioSubtitlesPanel(onBack = { showSettingsDialog() })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        val serverTileValue = if (hasMultiServers) {
+            activeServerName().substringBefore('.')
+        } else {
+            "${activeServerName().substringBefore('.')} · Switch"
+        }
+        row1.addView(tile("Server", serverTileValue, true) {
+            if (hasMultiServers) {
+                showServerPicker(onBack = { showSettingsDialog() })
+            } else {
+                maybeSaveProgress(force = true)
+                onSwitchServerOnPage()
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val row2 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(tile("Subtitles", if (hasText) activeTrackLabel(C.TRACK_TYPE_TEXT, "Off") else "None", hasText) {
+            showAudioSubtitlesPanel(onBack = { showSettingsDialog() })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        row2.addView(tile("Audio", activeTrackLabel(C.TRACK_TYPE_AUDIO, "Default"), hasAudio) {
+            showAudioSubtitlesPanel(onBack = { showSettingsDialog() })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        glassPanel.addView(row1, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+        glassPanel.addView(row2, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6); bottomMargin = dp(6) })
+
+        fun menuRow(label: String, value: String, onClick: () -> Unit): LinearLayout {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                isFocusable = true
+                isClickable = true
+                val lblTv = TextView(context).apply {
+                    text = label
+                    textSize = 14.5f
+                    setTextColor(Color.WHITE)
+                }
+                val valTv = TextView(context).apply {
+                    text = value
+                    textSize = 13.5f
+                    setTextColor(0xFFBBBBBB.toInt())
+                }
+                addView(lblTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(valTv)
+                fun applyVisual(focused: Boolean) {
+                    lblTv.setTextColor(if (focused) 0xFF111111.toInt() else Color.WHITE)
+                    valTv.setTextColor(if (focused) 0xFF333333.toInt() else 0xFFBBBBBB.toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(if (focused) Color.WHITE else Color.TRANSPARENT)
+                    }
+                }
+                applyVisual(false)
+                setOnFocusChangeListener { _, f -> applyVisual(f) }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val speedTxt = "${playbackSpeed}x".replace(".0x", "x")
+        val fitTxt = when (fitMode) { FIT_MODE_FILL -> "Fill"; FIT_MODE_STRETCH -> "Stretch"; else -> "Fit" }
+        glassPanel.addView(menuRow("Source", "${activeSourceLabel()}  ›") {
+            dlg.dismiss(); showStreamPicker(onBack = { showSettingsDialog() })
+        })
+        glassPanel.addView(menuRow("Playback", "$speedTxt · $fitTxt  ›") {
+            dlg.dismiss(); showPlaybackSettingsDialog(onBack = { showSettingsDialog() })
+        })
+        glassPanel.addView(menuRow("Sleep timer", "$sleepName  ›") {
+            dlg.dismiss(); showSleepTimerDialog(onBack = { showSettingsDialog() })
+        })
+        if (hasText) {
+            glassPanel.addView(menuRow("Show subtitles", if (subsOn) "On" else "Off") {
+                val nextDisabled = subsOn
+                p?.trackSelectionParameters = p?.trackSelectionParameters?.buildUpon()
+                    ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, nextDisabled)
+                    ?.build() ?: return@menuRow
+                dlg.dismiss()
+                showSettingsDialog()
+            })
+        }
+        glassPanel.addView(menuRow("Subtitle style", "${subSizePct}%  ›") {
+            dlg.dismiss(); showSubtitleStyleDialog(onBack = { showSettingsDialog() })
+        })
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        btnRow.addView(GlassDialog.pillButton(context, "Done", primary = true) { dlg.dismiss() })
+        glassPanel.addView(btnRow)
+        dlg.show()
+    }
+
+    /** Combined 3-column Audio | Quality | Subtitles panel with Style shortcut. */
+    private fun showAudioSubtitlesPanel(onBack: (() -> Unit)? = null) {
+        val p = player ?: return
+        val (glassPanel, dlg) = GlassDialog.panel(context, "Audio & Quality & Subtitles", "")
+
+        val cols = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+
+        fun colItem(label: String, active: Boolean, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = if (active) "✓  $label" else label
+                textSize = 13.5f
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                isFocusable = true
+                isClickable = true
+                maxLines = 1
+                fun applyVisual(focused: Boolean) {
+                    setTextColor(when {
+                        focused -> 0xFF111111.toInt()
+                        active -> PlayerUiHelper.ACCENT
+                        else -> Color.WHITE
+                    })
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setColor(if (focused) Color.WHITE else Color.TRANSPARENT)
+                    }
+                }
+                applyVisual(false)
+                setOnFocusChangeListener { _, f -> applyVisual(f) }
+                setOnClickListener { dlg.dismiss(); onClick(); onBack?.invoke() }
+            }
+        }
+
+        fun colHeader(text: String) = TextView(context).apply {
+            this.text = text
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFFAAAAAA.toInt())
+            setPadding(dp(10), 0, 0, dp(6))
+        }
+
+        val audioCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        audioCol.addView(colHeader("Audio"))
+        val audioGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val audioOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+        if (audioGroups.isEmpty()) {
+            audioCol.addView(TextView(context).apply {
+                text = "Default"
+                textSize = 13.5f
+                setTextColor(0xFF777777.toInt())
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            })
+        } else {
+            audioGroups.forEach { group ->
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    val label = listOfNotNull(
+                        fmt.label?.takeIf { it.isNotBlank() },
+                        fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                    ).distinct().joinToString(" · ").ifEmpty { "Audio ${i + 1}" }
+                    val active = if (audioOverride != null) {
+                        audioOverride.mediaTrackGroup == group.mediaTrackGroup && i in audioOverride.trackIndices
+                    } else {
+                        group.isTrackSelected(i)
+                    }
+                    audioCol.addView(colItem(label, active) {
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                            .build()
+                    })
+                }
+            }
+        }
+
+        val qualityCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        qualityCol.addView(colHeader("Quality"))
+        val videoOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        qualityCol.addView(colItem("Auto", videoOverride == null) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .build()
+        })
+        val videoGroup = p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 }
+        if (videoGroup != null) {
+            for (i in 0 until videoGroup.length) {
+                val fmt = videoGroup.getTrackFormat(i)
+                val label = if (fmt.height > 0) "${fmt.height}p" else "Q${i + 1}"
+                val active = videoOverride != null &&
+                    videoOverride.mediaTrackGroup == videoGroup.mediaTrackGroup &&
+                    i in videoOverride.trackIndices
+                qualityCol.addView(colItem(label, active) {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(videoGroup.mediaTrackGroup, i))
+                        .build()
+                })
+            }
+        }
+
+        val subCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        subCol.addView(colHeader("Subtitle"))
+        val subsDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val textOverride = p.trackSelectionParameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
+        val textGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        subCol.addView(colItem("Off", subsDisabled || textGroups.isEmpty()) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        })
+        textGroups.forEach { group ->
+            for (i in 0 until group.length) {
+                val fmt = group.getTrackFormat(i)
+                val label = listOfNotNull(
+                    fmt.label?.takeIf { it.isNotBlank() },
+                    fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                ).distinct().joinToString(" · ").ifEmpty { "Subtitle ${i + 1}" }
+                val active = !subsDisabled && if (textOverride != null) {
+                    textOverride.mediaTrackGroup == group.mediaTrackGroup && i in textOverride.trackIndices
+                } else {
+                    group.isTrackSelected(i)
+                }
+                subCol.addView(colItem(label, active) {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                        .build()
+                })
+            }
+        }
+
+        fun divider() = View(context).apply { setBackgroundColor(0x22FFFFFF) }
+        cols.addView(audioCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        cols.addView(divider(), LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
+        cols.addView(qualityCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6); rightMargin = dp(6) })
+        cols.addView(divider(), LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
+        cols.addView(subCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        glassPanel.addView(cols)
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(10), 0, 0)
+        }
+        btnRow.addView(GlassDialog.pillButton(context, "Style ›") {
+            dlg.dismiss()
+            showSubtitleStyleDialog(onBack = { showAudioSubtitlesPanel(onBack) })
+        })
+        btnRow.addView(
+            GlassDialog.pillButton(context, if (onBack != null) "Back" else "Done", primary = true) {
+                dlg.dismiss(); onBack?.invoke()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
+        )
+        glassPanel.addView(btnRow)
+        dlg.show()
+    }
+
+    private fun showPlaybackSettingsDialog(onBack: (() -> Unit)? = null) {
         val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         val speedLabels = arrayOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x")
         val initialSpeedIdx = speeds.indices.minByOrNull { kotlin.math.abs(speeds[it] - playbackSpeed) } ?: 2
@@ -873,52 +1278,37 @@ class NativePlayerView(
         val langName = when (prefLang) { "hi" -> "Hindi"; "en" -> "English"; "" -> "Auto"; else -> prefLang.uppercase() }
         val qName = if (prefQuality > 0) "${prefQuality}p" else "Auto"
         val bgName = if (solidControlBg) "Solid" else "Gradient"
-        val sleepName = sleepRemainingMinutes()?.let { "${it}m" } ?: "Off"
 
         val (glassPanel, dlg) = GlassDialog.panel(
             context,
-            "Player Settings",
-            "Defaults: $langName · $qName  |  Bar: $bgName  |  Sleep: $sleepName"
+            "Playback & Display",
+            "Defaults: $langName · $qName  |  Bar: $bgName"
         )
         glassPanel.addView(container)
-        val extraRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(24), dp(10), dp(24), 0)
-        }
-        extraRow.addView(GlassDialog.pillButton(context, "Bar: $bgName") {
-            solidControlBg = !solidControlBg
-            shellPrefs.edit().putBoolean(PREF_PLAYER_SOLID_BG, solidControlBg).apply()
-            applyChromeStyle()
-            dlg.dismiss()
-            showSettingsDialog()
-        })
-        extraRow.addView(
-            GlassDialog.pillButton(context, "Sleep: $sleepName") {
-                dlg.dismiss()
-                showSleepTimerDialog { showSettingsDialog() }
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
-        )
-        extraRow.addView(
-            GlassDialog.pillButton(context, "Subtitles Style") {
-                dlg.dismiss()
-                showSubtitleStyleDialog { showSettingsDialog() }
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
-        )
-        glassPanel.addView(extraRow)
 
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, dp(16), 0, 0)
         }
-        btnRow.addView(GlassDialog.pillButton(context, "Defaults") {
+        btnRow.addView(GlassDialog.pillButton(context, "Bar: $bgName") {
+            solidControlBg = !solidControlBg
+            shellPrefs.edit().putBoolean(PREF_PLAYER_SOLID_BG, solidControlBg).apply()
+            applyChromeStyle()
             dlg.dismiss()
-            showDefaultsDialog { showSettingsDialog() }
+            showPlaybackSettingsDialog(onBack)
         })
         btnRow.addView(
-            GlassDialog.pillButton(context, "Done", primary = true) { dlg.dismiss() },
+            GlassDialog.pillButton(context, "Defaults") {
+                dlg.dismiss()
+                showDefaultsDialog { showPlaybackSettingsDialog(onBack) }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
+        )
+        btnRow.addView(
+            GlassDialog.pillButton(context, if (onBack != null) "Back" else "Done", primary = true) {
+                dlg.dismiss(); onBack?.invoke()
+            },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
         )
         glassPanel.addView(btnRow)
@@ -1246,7 +1636,7 @@ class NativePlayerView(
         )
     }
 
-    private fun showVideoQualityPicker() {
+    private fun showVideoQualityPicker(onBack: (() -> Unit)? = null) {
         val p = player ?: return
         val group = p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 1 } ?: return
         val labels = mutableListOf("Auto")
@@ -1276,25 +1666,68 @@ class NativePlayerView(
                 val active = idx == checked.coerceAtLeast(0)
                 GlassDialog.Option(label, badge = if (active) "Active" else "", active = active)
             },
-            negativeLabel = "Cancel",
-            onSelect = { which -> actions[which]() }
+            negativeLabel = if (onBack != null) "Back" else "Cancel",
+            onSelect = { which -> actions[which](); onBack?.invoke() }
         )
     }
 
-    private fun showStreamPicker() {
+    private fun showServerPicker(onBack: (() -> Unit)? = null) {
+        val groups = serverGroups()
+        if (groups.isEmpty()) return
+        val activeHost = activeServerName()
+        GlassDialog.choice(
+            ctx = context,
+            title = "Select server",
+            options = groups.map { (host, list) ->
+                val isCurrent = host == activeHost
+                val allFailed = list.all { it.url in failedStreamUrls }
+                val badge = when {
+                    isCurrent -> "Active"
+                    allFailed -> "Failed"
+                    list.any { it.url in readyStreamUrls } -> "Ready"
+                    else -> "${list.size}"
+                }
+                GlassDialog.Option(host, badge = badge, active = isCurrent)
+            },
+            negativeLabel = if (onBack != null) "Back" else "Cancel",
+            onSelect = { which ->
+                val (_, list) = groups[which]
+                val target = list.firstOrNull { it.url !in failedStreamUrls } ?: list.first()
+                val resumePos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                play(
+                    target,
+                    availableStreams,
+                    startPositionMs = resumePos,
+                    pageTitle = currentTitle,
+                    pageSubtitle = currentSubtitle,
+                    pageUrl = currentPageUrl
+                )
+            }
+        )
+    }
+
+    private fun showStreamPicker(onBack: (() -> Unit)? = null) {
         if (availableStreams.isEmpty()) return
         val selected = availableStreams.indexOfFirst { it.url == currentStream?.url }.coerceAtLeast(0)
         GlassDialog.choice(
             ctx = context,
-            title = "Select video stream",
+            title = "Select video source",
             options = availableStreams.mapIndexed { idx, s ->
-                GlassDialog.Option(s.label, badge = if (idx == selected) "Active" else "", active = idx == selected)
+                val badge = when {
+                    idx == selected -> "Active"
+                    s.url in failedStreamUrls -> "Failed"
+                    s.url in readyStreamUrls -> "Ready"
+                    else -> ""
+                }
+                GlassDialog.Option(s.label, badge = badge, active = idx == selected)
             },
-            negativeLabel = "Cancel",
+            negativeLabel = if (onBack != null) "Back" else "Cancel",
             onSelect = { which ->
+                val resumePos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
                 play(
                     availableStreams[which],
                     availableStreams,
+                    startPositionMs = resumePos,
                     pageTitle = currentTitle,
                     pageSubtitle = currentSubtitle,
                     pageUrl = currentPageUrl
