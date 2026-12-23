@@ -143,6 +143,18 @@ class LauncherView(context: Context, private val listener: Listener) : FrameLayo
             textSize = 13.5f
             setPadding(0, dp(10), 0, 0)
         })
+
+        // Bottom credit
+        content.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+        content.addView(TextView(context).apply {
+            text = "Made with ❤️ by Magicraft Solutions"
+            setTextColor(0x66FFFFFF)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
     }
 
     fun focusFirst() {
