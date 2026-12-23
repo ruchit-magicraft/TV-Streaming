@@ -32,6 +32,14 @@ object PlayerUiHelper {
         intArrayOf(0xE6000000.toInt(), 0x99000000.toInt(), 0x00000000)
     )
 
+    fun solidTopBar(): GradientDrawable = GradientDrawable().apply {
+        setColor(0xD9000000.toInt())
+    }
+
+    fun solidBottomBar(): GradientDrawable = GradientDrawable().apply {
+        setColor(0xD9000000.toInt())
+    }
+
     fun styleSeekBar(sb: SeekBar, ctx: Context) {
         val trackH = dp(ctx, 5)
         val bg = GradientDrawable().apply { setColor(0x44FFFFFF); cornerRadius = trackH / 2f; setSize(-1, trackH) }

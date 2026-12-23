@@ -1503,6 +1503,7 @@ class MainActivity : Activity() {
             showHud("No playable video stream detected yet")
             return
         }
+        val pageUrl = webView.url.orEmpty()
         hidePlayerControls()
         stopCursorMotion()
         cursor.visibility = View.INVISIBLE
@@ -1514,9 +1515,11 @@ class MainActivity : Activity() {
             val durationSec = if (hasVid) obj?.optDouble("duration", 0.0) ?: 0.0 else 0.0
             val pageTitle = obj?.optString("title", "").orEmpty()
             val pageSubtitle = obj?.optString("subtitle", "").orEmpty()
-            val resumeMs = if (currentSec > 0.5 && (durationSec <= 0.0 || currentSec < durationSec - 0.5)) {
+            val pageResumeMs = if (currentSec > 0.5 && (durationSec <= 0.0 || currentSec < durationSec - 0.5)) {
                 (currentSec * 1000.0).toLong()
             } else 0L
+            val savedResumeMs = if (pageResumeMs <= 0L) nativePlayer.savedPositionMs(pageUrl, stream.url) else 0L
+            val resumeMs = if (pageResumeMs > 0L) pageResumeMs else savedResumeMs
 
             runNav("__tvnav.pauseAll()", null)
             webView.onPause()
@@ -1530,8 +1533,12 @@ class MainActivity : Activity() {
                 resumeMs,
                 streamSniffer.recentRequestUrls(),
                 pageTitle,
-                pageSubtitle
+                pageSubtitle,
+                pageUrl
             )
+            if (savedResumeMs > 0L) {
+                showHud("Resumed from ${PlayerUiHelper.formatTime(savedResumeMs.toDouble())}")
+            }
             enterImmersive()
         }
     }

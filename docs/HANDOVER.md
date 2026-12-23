@@ -44,6 +44,7 @@ MainActivity (single activity, singleTask)
 ├── SitesUi        (AlertDialog flows)
 ├── AdBlocker      (SharedPreferences "adblock" + files/adblock-domains.txt)
 ├── AppUpdater     (GitHub Releases check + ApkFileProvider + package installer)
+├── PlaybackHistoryStore (SharedPreferences "playback_history" for per-URL resume)
 └── StreamSniffer  (thread-safe detector for .m3u8 / .mpd / .mp4 streams)
 ```
 

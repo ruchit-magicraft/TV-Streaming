@@ -29,7 +29,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -51,13 +53,17 @@ class NativePlayerView(
     private val loadingBar: ProgressBar
     private val quickSeekPill: TextView
     private val controlsOverlay: FrameLayout
+    private val topBar: LinearLayout
+    private val bottomBar: LinearLayout
     private val titleLabel: TextView
     private val subtitleLabel: TextView
     private val metaBadge: TextView
     private val timeText: TextView
     private val durationText: TextView
     private val seekBar: SeekBar
+    private val rwBtn: PlayerUiHelper.ActionPill
     private val playPauseBtn: PlayerUiHelper.ActionPill
+    private val ffBtn: PlayerUiHelper.ActionPill
     private val langBtn: PlayerUiHelper.ActionPill
     private val qualityBtn: PlayerUiHelper.ActionPill
     private val subtitleBtn: PlayerUiHelper.ActionPill
@@ -67,20 +73,39 @@ class NativePlayerView(
     private var player: ExoPlayer? = null
     private var availableStreams: List<StreamSniffer.Stream> = emptyList()
     private var currentStream: StreamSniffer.Stream? = null
+    private var currentPageUrl: String = ""
     private var pendingStartPositionMs = 0L
     private var controlsVisible = true
     private var userDragging = false
     private var playbackSpeed = 1.0f
-    private var resizeZoom = false
+    private var fitMode = FIT_MODE_FIT
+    private var uiScale = 1.0f
+    private var solidControlBg = false
+    private var subSizePct = 100
+    private var subColorHex = Color.WHITE
+    private var subBgMode = SUB_BG_SHADOW
+    private var subBottomPct = 0
+    private var sleepEndTimeMs = 0L
+    private var lastSavedAtMs = 0L
     private var appliedDefaultsForStream = false
 
     private val shellPrefs by lazy { context.getSharedPreferences("shell", Context.MODE_PRIVATE) }
+    private val historyStore by lazy { PlaybackHistoryStore(context) }
 
     private val hideControlsRunnable = Runnable { setControlsVisible(false) }
     private val hideQuickSeekRunnable = Runnable { quickSeekPill.visibility = View.GONE }
+    private val sleepTimerRunnable = Runnable {
+        sleepEndTimeMs = 0L
+        player?.pause()
+        updatePlayPauseLabel()
+        updateMetaBadge()
+        setControlsVisible(true)
+        onToast("Sleep timer ended — playback paused")
+    }
     private val progressRunnable = object : Runnable {
         override fun run() {
             updateProgress()
+            maybeSaveProgress()
             if (player != null) handler.postDelayed(this, 500L)
         }
     }
@@ -125,8 +150,8 @@ class NativePlayerView(
         // Full-screen scrim overlay
         controlsOverlay = FrameLayout(context)
 
-        // Top gradient bar
-        val topBar = LinearLayout(context).apply {
+        // Top bar (gradient or solid)
+        topBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = PlayerUiHelper.topScrim()
@@ -161,8 +186,8 @@ class NativePlayerView(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ))
 
-        // Bottom gradient bar
-        val bottomBar = LinearLayout(context).apply {
+        // Bottom bar (gradient or solid)
+        bottomBar = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = PlayerUiHelper.bottomScrim()
             setPadding(dp(48), dp(56), dp(48), dp(32))
@@ -219,9 +244,9 @@ class NativePlayerView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val rwBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_replay_10, "") { seekBy(-10_000) }
+        rwBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_replay_10, "") { seekBy(-10_000) }
         playPauseBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_pause, "", primary = true) { togglePlayPause() }
-        val ffBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_forward_10, "") { seekBy(10_000) }
+        ffBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_forward_10, "") { seekBy(10_000) }
 
         langBtn = PlayerUiHelper.ActionPill(context, R.drawable.ic_lang, "") {
             showTrackGroupPicker(C.TRACK_TYPE_AUDIO, "Audio language")
@@ -260,6 +285,84 @@ class NativePlayerView(
         addView(controlsOverlay, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
+
+        loadPlayerPrefs()
+        applyChromeStyle()
+        applyFitMode()
+        applySubtitleStyle()
+    }
+
+    private fun loadPlayerPrefs() {
+        fitMode = shellPrefs.getInt(PREF_PLAYER_FIT, FIT_MODE_FIT)
+        uiScale = shellPrefs.getFloat(PREF_PLAYER_UI_SCALE, 1.0f).coerceIn(0.85f, 1.5f)
+        solidControlBg = shellPrefs.getBoolean(PREF_PLAYER_SOLID_BG, false)
+        subSizePct = shellPrefs.getInt(PREF_SUB_SIZE, 100).coerceIn(75, 200)
+        subColorHex = shellPrefs.getInt(PREF_SUB_COLOR, Color.WHITE)
+        subBgMode = shellPrefs.getInt(PREF_SUB_BG, SUB_BG_SHADOW)
+        subBottomPct = shellPrefs.getInt(PREF_SUB_POS, 0).coerceIn(0, 25)
+    }
+
+    private fun applyChromeStyle() {
+        val s = uiScale
+        topBar.background = if (solidControlBg) PlayerUiHelper.solidTopBar() else PlayerUiHelper.topScrim()
+        bottomBar.background = if (solidControlBg) PlayerUiHelper.solidBottomBar() else PlayerUiHelper.bottomScrim()
+        val topBottomPad = if (solidControlBg) dp((18 * s).toInt()) else dp((48 * s).toInt())
+        val botTopPad = if (solidControlBg) dp((18 * s).toInt()) else dp((56 * s).toInt())
+        topBar.setPadding(dp((48 * s).toInt()), dp((24 * s).toInt()), dp((48 * s).toInt()), topBottomPad)
+        bottomBar.setPadding(dp((48 * s).toInt()), botTopPad, dp((48 * s).toInt()), dp((28 * s).toInt()))
+        titleLabel.textSize = 19f * s
+        subtitleLabel.textSize = 14f * s
+        metaBadge.textSize = 14f * s
+        timeText.textSize = 14f * s
+        durationText.textSize = 14f * s
+        listOf(rwBtn, playPauseBtn, ffBtn, langBtn, qualityBtn, subtitleBtn, settingsBtn, streamsBtn).forEach { btn ->
+            btn.scaleX = s
+            btn.scaleY = s
+        }
+    }
+
+    private fun applyFitMode() {
+        playerView.resizeMode = when (fitMode) {
+            FIT_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            FIT_MODE_STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    private fun applySubtitleStyle() {
+        val sv = playerView.subtitleView ?: return
+        sv.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * (subSizePct / 100f))
+        sv.setBottomPaddingFraction(0.08f + (subBottomPct / 100f))
+        val (bgColor, edgeType, edgeColor) = when (subBgMode) {
+            SUB_BG_BOX -> Triple(0xCC000000.toInt(), CaptionStyleCompat.EDGE_TYPE_NONE, Color.TRANSPARENT)
+            SUB_BG_OUTLINE -> Triple(Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK)
+            else -> Triple(Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, Color.BLACK)
+        }
+        sv.setStyle(CaptionStyleCompat(
+            subColorHex,
+            bgColor,
+            Color.TRANSPARENT,
+            edgeType,
+            edgeColor,
+            Typeface.DEFAULT_BOLD
+        ))
+    }
+
+    private fun historyKey(): String = currentPageUrl.ifBlank { currentStream?.url.orEmpty() }
+
+    fun savedPositionMs(pageUrl: String, streamUrl: String): Long {
+        val byPage = if (pageUrl.isNotBlank()) historyStore.getPositionMs(pageUrl) else 0L
+        return if (byPage > 0L) byPage else historyStore.getPositionMs(streamUrl)
+    }
+
+    private fun maybeSaveProgress(force: Boolean = false) {
+        val p = player ?: return
+        val key = historyKey()
+        if (key.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (!force && (!p.isPlaying || now - lastSavedAtMs < 5_000L)) return
+        lastSavedAtMs = now
+        historyStore.savePosition(key, p.currentPosition.coerceAtLeast(0L), p.duration.coerceAtLeast(0L))
     }
 
     private var currentTitle: String = ""
@@ -271,10 +374,13 @@ class NativePlayerView(
         startPositionMs: Long = 0L,
         recentUrls: List<String> = emptyList(),
         pageTitle: String = "",
-        pageSubtitle: String = ""
+        pageSubtitle: String = "",
+        pageUrl: String = ""
     ) {
         availableStreams = allStreams
         currentStream = stream
+        currentPageUrl = pageUrl
+        lastSavedAtMs = 0L
         pendingStartPositionMs = startPositionMs
         appliedDefaultsForStream = false
         currentTitle = pageTitle.ifBlank { stream.label }
@@ -317,12 +423,16 @@ class NativePlayerView(
                         exo.seekTo(target)
                     }
                 }
+                if (playbackState == Player.STATE_ENDED) {
+                    historyStore.remove(historyKey())
+                }
                 updatePlayPauseLabel()
                 updateProgress()
                 scheduleAutoHide()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) maybeSaveProgress(force = true)
                 updatePlayPauseLabel()
                 scheduleAutoHide()
             }
@@ -464,9 +574,12 @@ class NativePlayerView(
     }
 
     fun release() {
+        maybeSaveProgress(force = true)
         handler.removeCallbacks(hideControlsRunnable)
         handler.removeCallbacks(hideQuickSeekRunnable)
         handler.removeCallbacks(progressRunnable)
+        handler.removeCallbacks(sleepTimerRunnable)
+        sleepEndTimeMs = 0L
         releasePlayer()
     }
 
@@ -647,13 +760,13 @@ class NativePlayerView(
     }
 
     private fun showSettingsDialog() {
-        val speeds = floatArrayOf(0.75f, 1.0f, 1.5f, 2.0f)
-        val speedLabels = arrayOf("0.75x", "1x", "1.5x", "2x")
-        val initialSpeedIdx = speeds.indices.minByOrNull { kotlin.math.abs(speeds[it] - playbackSpeed) } ?: 1
+        val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val speedLabels = arrayOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x")
+        val initialSpeedIdx = speeds.indices.minByOrNull { kotlin.math.abs(speeds[it] - playbackSpeed) } ?: 2
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(8))
+            setPadding(dp(24), dp(12), dp(24), dp(8))
         }
 
         val speedTitle = TextView(context).apply {
@@ -681,28 +794,25 @@ class NativePlayerView(
         }
         val speedTicks = tickRow(speedLabels)
 
-        val aspectLabels = arrayOf("Fit", "Fill")
+        val aspectLabels = arrayOf("Fit", "Fill", "Stretch")
         val aspectTitle = TextView(context).apply {
-            text = "Aspect: ${if (resizeZoom) "Fill" else "Fit"}"
+            text = "Picture Fit: ${aspectLabels[fitMode.coerceIn(0, 2)]}"
             setTextColor(Color.WHITE)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(20), 0, 0)
+            setPadding(0, dp(16), 0, 0)
         }
         val aspectSeek = SeekBar(context).apply {
-            max = 1
-            progress = if (resizeZoom) 1 else 0
+            max = aspectLabels.lastIndex
+            progress = fitMode.coerceIn(0, 2)
             isFocusable = true
             PlayerUiHelper.styleSeekBar(this, context)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    resizeZoom = progress == 1
-                    playerView.resizeMode = if (resizeZoom) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    } else {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                    aspectTitle.text = "Aspect: ${if (resizeZoom) "Fill" else "Fit"}"
+                    fitMode = progress.coerceIn(0, 2)
+                    shellPrefs.edit().putInt(PREF_PLAYER_FIT, fitMode).apply()
+                    applyFitMode()
+                    aspectTitle.text = "Picture Fit: ${aspectLabels[fitMode]}"
                     updateMetaBadge()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -711,36 +821,250 @@ class NativePlayerView(
         }
         val aspectTicks = tickRow(aspectLabels)
 
+        val scales = floatArrayOf(0.85f, 1.0f, 1.25f, 1.5f)
+        val scaleLabels = arrayOf("0.85x", "1x", "1.25x", "1.5x TV")
+        val initScaleIdx = scales.indices.minByOrNull { kotlin.math.abs(scales[it] - uiScale) } ?: 1
+        val scaleTitle = TextView(context).apply {
+            text = "Control Size: ${scaleLabels[initScaleIdx]}"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(16), 0, 0)
+        }
+        val scaleSeek = SeekBar(context).apply {
+            max = scales.lastIndex
+            progress = initScaleIdx
+            isFocusable = true
+            PlayerUiHelper.styleSeekBar(this, context)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val idx = progress.coerceIn(0, scales.lastIndex)
+                    uiScale = scales[idx]
+                    shellPrefs.edit().putFloat(PREF_PLAYER_UI_SCALE, uiScale).apply()
+                    applyChromeStyle()
+                    scaleTitle.text = "Control Size: ${scaleLabels[idx]}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        val scaleTicks = tickRow(scaleLabels)
+
         container.addView(speedTitle)
         container.addView(speedSeek, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
+        ).apply { topMargin = dp(6) })
         container.addView(speedTicks)
 
         container.addView(aspectTitle)
         container.addView(aspectSeek, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
+        ).apply { topMargin = dp(6) })
         container.addView(aspectTicks)
+
+        container.addView(scaleTitle)
+        container.addView(scaleSeek, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        container.addView(scaleTicks)
 
         val prefLang = shellPrefs.getString(PREF_AUDIO_LANG, "hi") ?: "hi"
         val prefQuality = shellPrefs.getInt(PREF_VIDEO_QUALITY, 1080)
         val langName = when (prefLang) { "hi" -> "Hindi"; "en" -> "English"; "" -> "Auto"; else -> prefLang.uppercase() }
         val qName = if (prefQuality > 0) "${prefQuality}p" else "Auto"
+        val bgName = if (solidControlBg) "Solid" else "Gradient"
+        val sleepName = sleepRemainingMinutes()?.let { "${it}m" } ?: "Off"
 
-        val (glassPanel, dlg) = GlassDialog.panel(context, "Player Settings", "Defaults: $langName · $qName")
+        val (glassPanel, dlg) = GlassDialog.panel(
+            context,
+            "Player Settings",
+            "Defaults: $langName · $qName  |  Bar: $bgName  |  Sleep: $sleepName"
+        )
         glassPanel.addView(container)
+        val extraRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(24), dp(10), dp(24), 0)
+        }
+        extraRow.addView(GlassDialog.pillButton(context, "Bar: $bgName") {
+            solidControlBg = !solidControlBg
+            shellPrefs.edit().putBoolean(PREF_PLAYER_SOLID_BG, solidControlBg).apply()
+            applyChromeStyle()
+            dlg.dismiss()
+            showSettingsDialog()
+        })
+        extraRow.addView(
+            GlassDialog.pillButton(context, "Sleep: $sleepName") {
+                dlg.dismiss()
+                showSleepTimerDialog { showSettingsDialog() }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
+        )
+        extraRow.addView(
+            GlassDialog.pillButton(context, "Subtitles Style") {
+                dlg.dismiss()
+                showSubtitleStyleDialog { showSettingsDialog() }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
+        )
+        glassPanel.addView(extraRow)
+
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, dp(16), 0, 0)
         }
-        btnRow.addView(GlassDialog.pillButton(context, "Change Defaults") {
+        btnRow.addView(GlassDialog.pillButton(context, "Defaults") {
             dlg.dismiss()
             showDefaultsDialog { showSettingsDialog() }
         })
         btnRow.addView(
             GlassDialog.pillButton(context, "Done", primary = true) { dlg.dismiss() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
+        )
+        glassPanel.addView(btnRow)
+        dlg.show()
+    }
+
+    private fun sleepRemainingMinutes(): Int? {
+        if (sleepEndTimeMs <= 0L) return null
+        val remMs = sleepEndTimeMs - System.currentTimeMillis()
+        if (remMs <= 0L) return null
+        return ((remMs + 59_999L) / 60_000L).toInt()
+    }
+
+    private fun showSleepTimerDialog(onBack: (() -> Unit)? = null) {
+        val options = listOf(0, 15, 30, 45, 60, 90, 120)
+        val activeMin = sleepRemainingMinutes()
+        GlassDialog.choice(
+            ctx = context,
+            title = "Sleep Timer",
+            options = options.map { min ->
+                val label = if (min == 0) "Off" else "$min minutes"
+                val isActive = if (min == 0) activeMin == null else false
+                GlassDialog.Option(label, badge = if (isActive) "Active" else "", active = isActive)
+            },
+            negativeLabel = if (onBack != null) "Back" else "Cancel",
+            onSelect = { which ->
+                val min = options[which]
+                handler.removeCallbacks(sleepTimerRunnable)
+                if (min == 0) {
+                    sleepEndTimeMs = 0L
+                    onToast("Sleep timer off")
+                } else {
+                    val delayMs = min * 60_000L
+                    sleepEndTimeMs = System.currentTimeMillis() + delayMs
+                    handler.postDelayed(sleepTimerRunnable, delayMs)
+                    onToast("Sleep timer set for $min min")
+                }
+                updateMetaBadge()
+                onBack?.invoke()
+            }
+        )
+    }
+
+    private fun showSubtitleStyleDialog(onBack: (() -> Unit)? = null) {
+        val sizes = listOf("75%" to 75, "100%" to 100, "125%" to 125, "150%" to 150, "200%" to 200)
+        val colors = listOf(
+            "White" to Color.WHITE,
+            "Yellow" to 0xFFFFD54F.toInt(),
+            "Cyan" to 0xFF4DD0E1.toInt(),
+            "Green" to 0xFF81C784.toInt()
+        )
+        val bgs = listOf("Shadow" to SUB_BG_SHADOW, "Box" to SUB_BG_BOX, "Outline" to SUB_BG_OUTLINE)
+        val positions = listOf("Default" to 0, "+10%" to 10, "+20%" to 20)
+
+        var selSize = subSizePct
+        var selColor = subColorHex
+        var selBg = subBgMode
+        var selPos = subBottomPct
+
+        val (glassPanel, dlg) = GlassDialog.panel(context, "Subtitle Style", "Applies immediately")
+        val rootBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        fun buildRow(titleText: String, items: List<Pair<String, Int>>, isSelected: (Int) -> Boolean, onPick: (Int) -> Unit) {
+            rootBox.addView(TextView(context).apply {
+                text = titleText
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(10), 0, dp(6))
+            })
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            val pills = mutableListOf<TextView>()
+            fun refresh() {
+                pills.forEachIndexed { idx, tv ->
+                    val active = isSelected(items[idx].second)
+                    val focused = tv.hasFocus()
+                    tv.setTextColor(if (focused) 0xFF111111.toInt() else Color.WHITE)
+                    tv.background = GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(when {
+                            focused -> Color.WHITE
+                            active -> PlayerUiHelper.ACCENT
+                            else -> 0x29FFFFFF
+                        })
+                    }
+                }
+            }
+            items.forEachIndexed { idx, (label, value) ->
+                val pill = TextView(context).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    isFocusable = true
+                    isClickable = true
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    setOnClickListener {
+                        onPick(value)
+                        refresh()
+                    }
+                    setOnFocusChangeListener { _, _ -> refresh() }
+                }
+                pills += pill
+                row.addView(pill, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) leftMargin = dp(8) })
+            }
+            refresh()
+            rootBox.addView(row)
+        }
+
+        buildRow("Size", sizes, { it == selSize }) { selSize = it; subSizePct = it; applySubtitleStyle() }
+        buildRow("Color", colors, { it == selColor }) { selColor = it; subColorHex = it; applySubtitleStyle() }
+        buildRow("Background", bgs, { it == selBg }) { selBg = it; subBgMode = it; applySubtitleStyle() }
+        buildRow("Raise Position", positions, { it == selPos }) { selPos = it; subBottomPct = it; applySubtitleStyle() }
+
+        glassPanel.addView(rootBox)
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(18), 0, 0)
+        }
+        btnRow.addView(GlassDialog.pillButton(context, if (onBack != null) "Back" else "Cancel") {
+            loadPlayerPrefs()
+            applySubtitleStyle()
+            dlg.dismiss()
+            onBack?.invoke()
+        })
+        btnRow.addView(
+            GlassDialog.pillButton(context, "Save", primary = true) {
+                shellPrefs.edit()
+                    .putInt(PREF_SUB_SIZE, selSize)
+                    .putInt(PREF_SUB_COLOR, selColor)
+                    .putInt(PREF_SUB_BG, selBg)
+                    .putInt(PREF_SUB_POS, selPos)
+                    .apply()
+                subSizePct = selSize; subColorHex = selColor; subBgMode = selBg; subBottomPct = selPos
+                applySubtitleStyle()
+                dlg.dismiss()
+                onToast("Subtitle style saved")
+                onBack?.invoke()
+            },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) }
         )
         glassPanel.addView(btnRow)
@@ -968,7 +1292,13 @@ class NativePlayerView(
             },
             negativeLabel = "Cancel",
             onSelect = { which ->
-                play(availableStreams[which], availableStreams, pageTitle = currentTitle, pageSubtitle = currentSubtitle)
+                play(
+                    availableStreams[which],
+                    availableStreams,
+                    pageTitle = currentTitle,
+                    pageSubtitle = currentSubtitle,
+                    pageUrl = currentPageUrl
+                )
             }
         )
     }
@@ -985,7 +1315,9 @@ class NativePlayerView(
         val p = player
         val parts = mutableListOf<String>()
         if (playbackSpeed != 1.0f) parts += "${playbackSpeed}x".replace(".0x", "x")
-        if (resizeZoom) parts += "Fill"
+        if (fitMode == FIT_MODE_FILL) parts += "Fill"
+        else if (fitMode == FIT_MODE_STRETCH) parts += "Stretch"
+        sleepRemainingMinutes()?.let { parts += "Sleep ${it}m" }
         val dur = p?.duration?.takeIf { it > 0 } ?: 0L
         val pos = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
         if (dur > pos) parts += "-${PlayerUiHelper.formatTime((dur - pos).toDouble())}"
@@ -1017,5 +1349,20 @@ class NativePlayerView(
     companion object {
         private const val PREF_AUDIO_LANG = "pref_audio_lang"
         private const val PREF_VIDEO_QUALITY = "pref_video_quality"
+        private const val PREF_PLAYER_FIT = "pref_player_fit"
+        private const val PREF_PLAYER_UI_SCALE = "pref_player_ui_scale"
+        private const val PREF_PLAYER_SOLID_BG = "pref_player_solid_bg"
+        private const val PREF_SUB_SIZE = "pref_sub_size"
+        private const val PREF_SUB_COLOR = "pref_sub_color"
+        private const val PREF_SUB_BG = "pref_sub_bg"
+        private const val PREF_SUB_POS = "pref_sub_pos"
+
+        private const val FIT_MODE_FIT = 0
+        private const val FIT_MODE_FILL = 1
+        private const val FIT_MODE_STRETCH = 2
+
+        private const val SUB_BG_SHADOW = 0
+        private const val SUB_BG_BOX = 1
+        private const val SUB_BG_OUTLINE = 2
     }
 }
